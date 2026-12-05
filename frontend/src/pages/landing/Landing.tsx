@@ -3,114 +3,14 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api';
 import { usePageTitle } from '../../lib/hooks';
-import { CATEGORY_LABEL, type Category } from '../../types/api';
-import { displayScore } from '../../lib/format';
-import { Tabs } from '../../components/Tabs';
-import { ProductRow } from '../../components/ProductRow';
-import { Loading } from '../../components/states';
+import { PlexLandingSections } from '../../components/plex/PlexLandingSections';
 import {
-  ConfidenceBadge,
   EvidenceMeter,
   MeterLegend,
-  NotScored,
-  SampleBadge,
   ScoreRing,
-  TierBadge,
-  bestTier,
 } from '../../components/trust';
 
-function HeroScorecard() {
-  const [active, setActive] = useState<string | null>(null);
-  const { data, isLoading } = useQuery({
-    queryKey: ['hero-view'],
-    queryFn: () => api.getVariantView('v-s25u-12-256'),
-  });
-  if (isLoading || !data) return <div className="scorecard"><Loading label="Loading example" /></div>;
-  const ev = data.evaluation;
-  const activeParam = ev.parameters.find((p) => p.key === active) ?? null;
-  const activeTier = activeParam ? bestTier(activeParam.evidence) : null;
-  return (
-    <div className="scorecard" aria-label="Example scorecard">
-      <div className="scorecard__top">
-        <div>
-          <div className="scorecard__name">{data.product.name}</div>
-          <div className="small muted">{data.variant.label}</div>
-        </div>
-        <SampleBadge />
-      </div>
-      <div className="scorecard__main">
-        <ScoreRing score={ev.overall_score} size={116} />
-        <div className="stack stack--tight">
-          <ConfidenceBadge state={ev.confidence.state} score={ev.confidence.score} />
-          <p className="small muted">{ev.confidence.reasons[0]}</p>
-        </div>
-      </div>
-      <div>
-        <div className="small muted scorecard__label">How the score is built</div>
-        <EvidenceMeter parameters={ev.parameters} activeKey={active} onActiveChange={setActive} />
-      </div>
-      <ul className="scorecard__params">
-        {ev.parameters.map((p) => (
-          <li key={p.key}>
-            <button
-              type="button"
-              className={active === p.key ? 'is-active' : undefined}
-              onMouseEnter={() => setActive(p.key)}
-              onMouseLeave={() => setActive(null)}
-              onFocus={() => setActive(p.key)}
-              onBlur={() => setActive(null)}
-            >
-              <span>{p.name}</span>
-              <span className="num">{displayScore(p.score) ?? <NotScored />}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-      <p className="scorecard__detail small" aria-live="polite">
-        {activeParam ? (
-          <>
-            <strong>{activeParam.name}:</strong>{' '}
-            {activeTier ? (
-              <>
-                <TierBadge tier={activeTier} /> {activeParam.evidence[0]?.label}
-              </>
-            ) : (
-              'No evidence yet, so this is not scored.'
-            )}
-          </>
-        ) : (
-          <span className="muted">Point at a parameter to see the evidence behind it.</span>
-        )}
-      </p>
-    </div>
-  );
-}
 
-function Hero() {
-  return (
-    <section className="hero">
-      <div className="container hero__grid">
-        <div className="hero__copy">
-          <h1 className="display">Stop trusting fake 5-star reviews. Start trusting verified evidence.</h1>
-          <p className="lead">
-            Review Master replaces star averages with a transparent score, traceable evidence and a clear statement of how
-            sure it is. It also checks review patterns for anything unusual.
-          </p>
-          <div className="row">
-            <Link to="/app/compare" className="btn btn-primary btn-lg">
-              Compare products
-            </Link>
-            <Link to="/extension" className="btn btn-secondary btn-lg">
-              Get the browser extension
-            </Link>
-          </div>
-          <p className="small muted">The extension is in developer preview. The scores shown today are sample data.</p>
-        </div>
-        <HeroScorecard />
-      </div>
-    </section>
-  );
-}
 
 const ROWS: [string, string, string][] = [
   ['What you see', 'One average from thousands of reviews', 'A score, how sure we are, and the evidence behind it'],
@@ -209,36 +109,6 @@ function Pillars() {
   );
 }
 
-function Categories() {
-  const [cat, setCat] = useState<Category>('smartphone');
-  const { data, isLoading } = useQuery({ queryKey: ['landing-list', cat], queryFn: () => api.listProducts(cat) });
-  return (
-    <section className="section" id="categories">
-      <div className="container">
-        <h2>Start with phones, laptops and SSDs</h2>
-        <p className="lead narrow">These three categories come first. Open any product to see its score, evidence and price history.</p>
-        <Tabs
-          label="Category"
-          value={cat}
-          onChange={setCat}
-          tabs={(Object.keys(CATEGORY_LABEL) as Category[]).map((c) => ({ id: c, label: CATEGORY_LABEL[c] }))}
-        />
-        <div role="tabpanel" id={`panel-${cat}`} aria-labelledby={`tab-${cat}`}>
-          {isLoading || !data ? (
-            <Loading />
-          ) : (
-            <ul className="prow-list">
-              {data.map((item) => (
-                <ProductRow key={item.variant.id} item={item} />
-              ))}
-            </ul>
-          )}
-        </div>
-        <p className="small muted">Sample data. Only the Galaxy S25 Ultra and iPhone 17 Pro Max details come from real Amazon India captures.</p>
-      </div>
-    </section>
-  );
-}
 
 function ExtensionPreview() {
   const [done, setDone] = useState(false);
@@ -385,10 +255,9 @@ export default function Landing() {
   usePageTitle('');
   return (
     <>
-      <Hero />
+      <PlexLandingSections />
       <Compare />
       <Pillars />
-      <Categories />
       <ExtensionPreview />
       <Privacy />
       <UnderTheHood />

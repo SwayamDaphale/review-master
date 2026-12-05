@@ -5,10 +5,13 @@ import { useTheme } from '../state/theme';
 export function Logo({ to = '/' }: { to?: string }) {
   return (
     <Link to={to} className="brand" aria-label="Review Master home">
-      <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true">
-        <rect width="32" height="32" rx="8" fill="var(--accent)" />
-        <path d="M8 17.5l5 5L24 10" fill="none" stroke="var(--accent-ink)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
+      <img
+        src="/images/review-master-logo.png"
+        alt=""
+        width={28}
+        height={28}
+        style={{ objectFit: 'contain', display: 'block' }}
+      />
       <span>Review Master</span>
     </Link>
   );

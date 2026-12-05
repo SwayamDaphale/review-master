@@ -2,7 +2,7 @@
 
 import uuid
 
-from sqlalchemy import or_, select
+from sqlalchemy import case, or_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models.category import Category
@@ -53,8 +53,20 @@ class CatalogRepository:
                     )
                 )
 
-        # Deterministic ordering for pagination
-        query = query.order_by(Product.name.asc(), Product.id.asc())
+        # Prioritize real/newly-ingested products ahead of synthetic load-test rows
+        is_synthetic = case(
+            (
+                or_(
+                    Product.name.like("Alpha Phone Pro %"),
+                    Product.name.like("Beta Phone Neo %"),
+                    Product.name.like("Gamma Phone Mini %"),
+                    Product.name.like("ZetaBook 14 %"),
+                ),
+                1,
+            ),
+            else_=0,
+        )
+        query = query.order_by(is_synthetic.asc(), Product.created_at.desc(), Product.name.asc(), Product.id.asc())
 
         # Cursor pagination (based on offset-compatible or ID sequence)
         if cursor:
@@ -65,8 +77,11 @@ class CatalogRepository:
                 if ref_product:
                     query = query.where(
                         or_(
-                            Product.name > ref_product.name,
-                            (Product.name == ref_product.name)
+                            Product.created_at < ref_product.created_at,
+                            (Product.created_at == ref_product.created_at)
+                            & (Product.name > ref_product.name),
+                            (Product.created_at == ref_product.created_at)
+                            & (Product.name == ref_product.name)
                             & (Product.id > ref_product.id),
                         )
                     )

@@ -24,7 +24,7 @@ x-backend-build: &backend-build
 x-backend-env: &backend-env
   ENVIRONMENT: development
   LOG_LEVEL: info
-  CORS_ORIGINS: http://localhost:5173
+  CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
 
   # --- data stores ---
   DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-reviewmaster}
@@ -51,11 +51,15 @@ x-backend-env: &backend-env
   EMAIL_FROM: ${EMAIL_FROM:-no-reply@reviewmaster.local}
 
   # --- LLM access: one OpenAI-compatible endpoint (Ollama, LiteLLM gateway, or a provider) ---
+  GROQ_API_KEY: ${GROQ_API_KEY:-}
+  NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}
   LLM_BASE_URL: ${LLM_BASE_URL:-http://ollama:11434/v1}
   LLM_API_KEY: ${LLM_API_KEY:-ollama}
   LLM_MODEL_FAST: ${LLM_MODEL_FAST:-qwen3.5:latest}
   LLM_MODEL_STRONG: ${LLM_MODEL_STRONG:-qwen3.5:latest}
   EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+  SEARCH_PROVIDER: ${SEARCH_PROVIDER:-serpapi}
+  SEARCH_API_KEY: ${SEARCH_API_KEY:-}
 
   # --- AI orchestration caps (per deployment, never per request) ---
   MAX_TOOL_CALLS: "6"
@@ -203,6 +207,7 @@ services:
     container_name: rm-worker
     restart: unless-stopped
     command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]
+    ports: []
     environment: *backend-env
     volumes:
       - ./backend:/app
@@ -229,6 +234,7 @@ services:
     container_name: rm-beat
     restart: unless-stopped
     command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=info", "--schedule", "/var/run/celery/celerybeat-schedule"]
+    ports: []
     environment: *backend-env
     volumes:
       - ./backend:/app
@@ -261,6 +267,7 @@ services:
       - "5173:5173"
     environment:
       VITE_API_BASE_URL: http://localhost:8000
+      VITE_API_CLIENT: real
     volumes:
       - ./frontend:/app
       - /app/node_modules

@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.contracts.extraction.canonical import CanonicalInternalExtraction
@@ -74,6 +74,15 @@ class IdentityResolver:
         auto_queue_review: bool = True,
     ) -> ResolutionResult:
         """Resolve canonical identity from a CanonicalInternalExtraction object."""
+        cat_key = (canonical.product_category or "smartphone").strip().lower()
+        if cat_key not in ("smartphone", "pending", "unknown"):
+            return self._resolve_general_category(
+                marketplace_id=marketplace_id,
+                asin=asin,
+                canonical=canonical,
+                category_key=cat_key,
+            )
+
         ram_val = canonical.get_attribute_value("ram")
         storage_val = canonical.get_attribute_value("storage")
         display_val = canonical.get_attribute_value("display_size")
@@ -107,6 +116,132 @@ class IdentityResolver:
             raw_title=canonical.raw_title,
             record_id=canonical.ingestion_record_id,
             auto_queue_review=auto_queue_review,
+        )
+
+    def _resolve_general_category(
+        self,
+        *,
+        marketplace_id: uuid.UUID,
+        asin: str | None,
+        canonical: CanonicalInternalExtraction,
+        category_key: str,
+    ) -> ResolutionResult:
+        """Category-agnostic deterministic identity resolution using ASIN mapping and variant config."""
+        reasons: list[str] = []
+
+        # Stage 1: Verified ExternalIdentityMapping by ASIN
+        if asin:
+            ext_mapping = self.db.execute(
+                select(ExternalIdentityMapping).where(
+                    ExternalIdentityMapping.marketplace_id == marketplace_id,
+                    ExternalIdentityMapping.external_id_type == "asin",
+                    ExternalIdentityMapping.external_id_value == asin,
+                    ExternalIdentityMapping.mapping_status == "active",
+                )
+            ).scalar_one_or_none()
+
+            if ext_mapping and ext_mapping.verification_status == "verified":
+                prod = self.db.get(Product, ext_mapping.product_id) if ext_mapping.product_id else None
+                var = self.db.get(Variant, ext_mapping.variant_id) if ext_mapping.variant_id else None
+                if prod and var:
+                    reasons.append(f"Stage 1: Verified ASIN mapping found for {asin}.")
+                    return ResolutionResult(
+                        match_state="confirmed",
+                        confidence=1.0,
+                        product_id=prod.id,
+                        variant_id=var.id,
+                        product_name=prod.name,
+                        variant_label=var.sku_label,
+                        reasons=reasons,
+                    )
+
+        # Stage 2: Exact Product lookup within Category
+        cat = self.db.execute(select(Category).where(Category.key == category_key)).scalar_one_or_none()
+        if not cat or not canonical.normalized_model_name:
+            return ResolutionResult(
+                match_state="unmatched",
+                confidence=0.0,
+                product_id=None,
+                variant_id=None,
+                product_name=None,
+                variant_label=None,
+                reasons=[f"No canonical product matched in category '{category_key}'."],
+            )
+
+        brand = (canonical.normalized_brand or "").strip()
+        model = (canonical.normalized_model_name or "").strip()
+        full_name = model if (brand and model.lower().startswith(brand.lower())) else f"{brand} {model}".strip()
+
+        prod = self.db.execute(
+            select(Product).where(
+                Product.category_id == cat.id,
+                func.lower(Product.name) == full_name.lower(),
+            )
+        ).scalar_one_or_none()
+        if not prod:
+            return ResolutionResult(
+                match_state="unmatched",
+                confidence=0.0,
+                product_id=None,
+                variant_id=None,
+                product_name=None,
+                variant_label=None,
+                reasons=[f"Product '{full_name}' not found in category '{category_key}'."],
+            )
+
+        # Stage 3: Variant configuration discrimination (e.g. capacity_tb, display_size, refresh_rate, raw_variant)
+        variants = list(self.db.execute(select(Variant).where(Variant.product_id == prod.id)).scalars().all())
+        extracted_cfg: dict[str, Any] = {}
+        for attr in canonical.extracted_attributes:
+            if attr.attribute_key in ("capacity_tb", "capacity_gb", "ram", "storage", "display_size", "refresh_rate"):
+                extracted_cfg[attr.attribute_key] = attr.normalized_value if attr.normalized_value is not None else attr.value
+
+        for v in variants:
+            v_cfg = v.configuration or {}
+            # Check numeric config overlap
+            if extracted_cfg:
+                matches_all = True
+                compared_any = False
+                for k, val in extracted_cfg.items():
+                    if k in v_cfg and v_cfg[k] is not None:
+                        compared_any = True
+                        try:
+                            if float(v_cfg[k]) != float(val):
+                                matches_all = False
+                                break
+                        except (TypeError, ValueError):
+                            if str(v_cfg[k]).lower() != str(val).lower():
+                                matches_all = False
+                                break
+                if compared_any and matches_all:
+                    return ResolutionResult(
+                        match_state="confirmed",
+                        confidence=0.95,
+                        product_id=prod.id,
+                        variant_id=v.id,
+                        product_name=prod.name,
+                        variant_label=v.sku_label,
+                        reasons=[f"Matched existing variant '{v.sku_label}' by configuration attributes."],
+                    )
+            elif canonical.raw_variant and v.sku_label and canonical.raw_variant.lower() in v.sku_label.lower():
+                return ResolutionResult(
+                    match_state="confirmed",
+                    confidence=0.9,
+                    product_id=prod.id,
+                    variant_id=v.id,
+                    product_name=prod.name,
+                    variant_label=v.sku_label,
+                    reasons=[f"Matched existing variant '{v.sku_label}' by variant label."],
+                )
+
+        return ResolutionResult(
+            match_state="probable",
+            confidence=0.75,
+            product_id=prod.id,
+            variant_id=None,
+            product_name=prod.name,
+            variant_label=None,
+            reasons=[f"Matched product '{prod.name}', but no existing variant matched configuration."],
         )
 
     def resolve_smartphone(

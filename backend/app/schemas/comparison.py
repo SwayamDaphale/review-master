@@ -19,6 +19,7 @@ class AddComparisonVariantRequest(BaseModel):
 
     variant_id: uuid.UUID | None = None
     product_id: uuid.UUID | None = None
+    capture_id: uuid.UUID | None = None
     position: int | None = None
 
 
@@ -27,8 +28,9 @@ class ComparisonItemSchema(BaseModel):
 
     id: uuid.UUID
     session_id: uuid.UUID
-    product_id: uuid.UUID
+    product_id: uuid.UUID | None = None
     variant_id: uuid.UUID | None = None
+    capture_id: uuid.UUID | None = None
     position: int
     created_at: datetime
     product_name: str | None = None
@@ -58,6 +60,7 @@ class ComparisonSpecificationRow(BaseModel):
     canonical_value: Any | None = None
     unit: str | None = None
     is_missing: bool = False
+    source_reference: str | None = None
 
 
 class ComparisonEvaluationParameter(BaseModel):
@@ -97,6 +100,7 @@ class ComparisonOfferSummary(BaseModel):
     observed_at: datetime | None = None
     is_stale: bool = False
     is_available: bool = False
+    listing_url: str | None = None
 
 
 class ComparisonCommunitySummary(BaseModel):
@@ -110,10 +114,12 @@ class ComparisonCommunitySummary(BaseModel):
 
 
 class ComparisonMatrixItem(BaseModel):
-    """Side-by-side variant column in the comparison matrix."""
+    """Side-by-side variant or temporary capture column in the comparison matrix."""
 
     variant_id: uuid.UUID
-    product_id: uuid.UUID
+    product_id: uuid.UUID | None = None
+    capture_id: uuid.UUID | None = None
+    is_expired: bool = False
     product_name: str
     manufacturer: str
     sku_label: str
@@ -136,3 +142,36 @@ class ComparisonMatrixResponse(BaseModel):
     item_count: int
     specification_keys: list[dict[str, str]] = []  # [{"key": "ram", "label": "RAM"}]
     items: list[ComparisonMatrixItem] = []
+
+
+class ComparisonFactConflict(BaseModel):
+    """Unresolved evidence conflict on a variant or product parameter."""
+
+    parameter_key: str
+    existing_value: Any
+    conflicting_value: Any
+    existing_unit: str | None = None
+    conflicting_unit: str | None = None
+    status: str = "open"
+
+
+class ComparisonFactItem(ComparisonMatrixItem):
+    """Reusable comparison fact item with explicit missing and conflicting field lists."""
+
+    missing_fields: list[str] = []
+    conflicting_fields: list[ComparisonFactConflict] = []
+
+
+class ComparisonFacts(BaseModel):
+    """Reusable, traceable server-side comparison facts contract for Verdict and Ask AI."""
+
+    session_id: uuid.UUID
+    title: str | None = None
+    status: str
+    category_id: uuid.UUID | None = None
+    category_name: str | None = None
+    category_key: str | None = None
+    variant_ids: list[uuid.UUID] = []
+    item_count: int
+    specification_keys: list[dict[str, str]] = []
+    items: list[ComparisonFactItem] = []

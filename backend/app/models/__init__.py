@@ -3,7 +3,9 @@
 from app.db.base import Base
 from app.models.attribute import AttributeDefinition, VariantAttributeValue
 from app.models.auth_session import AuthSession
+from app.models.capture import TemporaryCapture
 from app.models.category import Category
+from app.models.chat import ChatConversation, ChatMessage
 from app.models.comparison import ComparisonItem, ComparisonSession
 from app.models.correction import CatalogCorrection
 from app.models.evaluation import (
@@ -41,6 +43,8 @@ __all__ = [
     "Base",
     "CatalogCorrection",
     "Category",
+    "ChatConversation",
+    "ChatMessage",
     "ComparisonItem",
     "ComparisonSession",
     "Evaluation",
@@ -69,6 +73,7 @@ __all__ = [
     "ReviewSummary",
     "Role",
     "SellerOffer",
+    "TemporaryCapture",
     "UnitDefinition",
     "User",
     "Variant",

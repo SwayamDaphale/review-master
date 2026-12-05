@@ -25,7 +25,7 @@ GROQ_API_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
 class GroqProvider(LLMProvider):
     """Groq Cloud API provider adapter."""
 
-    def __init__(self, api_key: str | None, model: str = "llama-3.3-70b-versatile"):
+    def __init__(self, api_key: str | None, model: str = "qwen/qwen3.8-27b"):
         self._api_key = api_key
         self._model = model
 

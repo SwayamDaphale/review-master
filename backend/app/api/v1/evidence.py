@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.auth import AuthenticatedUser, get_current_user, require_permissions
+from app.core.auth import AuthenticatedUser, get_current_user, get_optional_user, require_permissions
 from app.core.permissions import Permission
 from app.db.dependencies import get_db
 from app.models.evidence import Evidence
@@ -37,7 +37,9 @@ router = APIRouter(prefix="/evidence", tags=["Evidence"])
 )
 def list_evidence(
     db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    current_user: Annotated[
+        AuthenticatedUser | None, Depends(get_optional_user)
+    ] = None,
     variant_id: Annotated[
         uuid.UUID | None, Query(description="Filter evidence by canonical variant ID")
     ] = None,

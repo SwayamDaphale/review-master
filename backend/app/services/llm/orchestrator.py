@@ -180,5 +180,5 @@ class InferenceOrchestrator:
         if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError)):
             return True
         if isinstance(exc, httpx.HTTPStatusError):
-            return exc.response.status_code in RETRYABLE_STATUS_CODES
+            return exc.response.status_code in RETRYABLE_STATUS_CODES or exc.response.status_code in {404, 410, 413}
         return False

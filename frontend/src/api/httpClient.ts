@@ -8,6 +8,12 @@ import {
   ApiError,
   type Category,
   type ComparisonResult,
+  type ComparisonVerdict,
+  type CaptureDetail,
+  type CaptureSummary,
+  type ChatConversationDetail,
+  type ChatConversationSummary,
+  type ChatSendResponse,
   type ExtractedSmartphone,
   type MatchResult,
   type PriceHistory,
@@ -82,10 +88,11 @@ export class HttpClient implements ApiClient {
     this.timeoutMs = timeoutMs;
   }
 
-  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  private async request<T>(path: string, options: RequestInit = {}, timeoutMsOverride?: number): Promise<T> {
     const url = `${this.baseUrl}${path}`;
+    const effectiveTimeout = timeoutMsOverride ?? this.timeoutMs;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout);
 
     const session = readStored<{ accessToken?: string } | null>(STORAGE_KEYS.session, null);
     const authHeaders: Record<string, string> = {};
@@ -224,78 +231,165 @@ export class HttpClient implements ApiClient {
     };
   }
 
-  async listProducts(category?: Category): Promise<ProductSummary[]> {
-    const catalog = await this.getCatalogProducts({ category });
-    return catalog.items.map((item) => ({
-      product: {
-        id: item.id,
-        name: item.name,
-        manufacturer: item.manufacturer,
-        model: item.name,
-        category: item.category as Category,
-        mpn: item.mpn ?? undefined,
-      },
-      variant: {
-        id: `unevaluated-${item.id}`,
-        product_id: item.id,
-        label: 'Standard',
-        configuration: {},
-      },
-      evaluation: {
-        evaluation_id: `none-${item.id}`,
-        variant_id: `unevaluated-${item.id}`,
-        model: { name: 'Review Master V1', version: 'pending' },
-        overall_score: null,
-        confidence: {
-          state: 'insufficient_evidence',
-          score: 0,
-          coverage: 0,
-          reasons: ['Catalog item not yet evaluated'],
+  private async buildProductSummary(item: CatalogSearchResult['items'][0]): Promise<ProductSummary> {
+    try {
+      const detail = await this.getCatalogProductDetail(item.id);
+      const firstVariant = detail.variants[0];
+
+      if (!firstVariant) {
+        return {
+          product: {
+            id: item.id,
+            name: item.name,
+            manufacturer: item.manufacturer,
+            model: item.name,
+            category: item.category as Category,
+            mpn: item.mpn ?? undefined,
+          },
+          variant: {
+            id: item.id,
+            product_id: item.id,
+            label: 'Standard',
+            configuration: {},
+          },
+          evaluation: {
+            evaluation_id: `none-${item.id}`,
+            variant_id: item.id,
+            model: { name: 'Review Master V1', version: 'pending' },
+            overall_score: null,
+            confidence: {
+              state: 'insufficient_evidence',
+              score: 0,
+              coverage: 0,
+              reasons: ['Catalog item not yet evaluated'],
+            },
+            parameters: [],
+            limitations: ['Evaluation pending'],
+            created_at: new Date().toISOString(),
+          },
+          price: null,
+          match_state: 'unmatched',
+        };
+      }
+
+      const [evalRes, listingsRes] = await Promise.all([
+        this.request<LatestEvalResponse>(
+          `/api/v1/variants/${encodeURIComponent(firstVariant.id)}/evaluations/latest`
+        ).catch(() => null),
+        this.request<Array<{
+          id: string;
+          offers?: Array<{ current_price?: number | string; price?: number | string }>;
+          price?: number | string;
+        }>>(`/api/v1/products/${encodeURIComponent(item.id)}/listings`).catch(() => []),
+      ]);
+
+      let price: number | null = null;
+      if (Array.isArray(listingsRes)) {
+        for (const l of listingsRes) {
+          if (l.offers && l.offers.length > 0) {
+            const rawP = l.offers[0].current_price ?? l.offers[0].price;
+            if (rawP != null) {
+              price = Number(rawP);
+              break;
+            }
+          } else if (l.price != null) {
+            price = Number(l.price);
+            break;
+          }
+        }
+      }
+
+      const scoreNum = evalRes?.overall_score != null ? Math.round(Number(evalRes.overall_score)) : null;
+      const confScore = evalRes?.confidence_score != null ? Number(evalRes.confidence_score) : 0;
+      const confCoverage = evalRes?.coverage != null ? Number(evalRes.coverage) : 0;
+      const confState = (evalRes?.confidence_state || (scoreNum != null ? 'medium' : 'insufficient_evidence')) as any;
+
+      return {
+        product: {
+          id: item.id,
+          name: item.name,
+          manufacturer: item.manufacturer,
+          model: item.name,
+          category: item.category as Category,
+          mpn: item.mpn ?? undefined,
         },
-        parameters: [],
-        limitations: ['Evaluation models scheduled for Phase B3/B4'],
-        created_at: new Date().toISOString(),
-      },
-      price: null,
-      match_state: 'unmatched',
-    }));
+        variant: {
+          id: firstVariant.id,
+          product_id: item.id,
+          label: firstVariant.label,
+          configuration: firstVariant.configuration as Record<string, string | number>,
+        },
+        evaluation: {
+          evaluation_id: evalRes?.id || `none-${firstVariant.id}`,
+          variant_id: firstVariant.id,
+          model: { name: 'Review Master V1', version: evalRes?.calculation_policy_version || '1.0' },
+          overall_score: scoreNum,
+          confidence: {
+            state: confState,
+            score: confScore,
+            coverage: confCoverage,
+            reasons: evalRes ? [] : ['Catalog item not yet evaluated'],
+          },
+          parameters: (evalRes?.parameter_results || []).map((p) => ({
+            key: p.parameter_key,
+            name: p.parameter_key,
+            status: p.score != null ? ('scored' as const) : ('not_scored' as const),
+            score: p.score != null ? Math.round(Number(p.score)) : null,
+            weight: Number(p.weight || 1),
+            is_critical: false,
+            evidence: [],
+          })),
+          limitations: evalRes?.limitations?.reasons || [],
+          created_at: evalRes?.created_at || new Date().toISOString(),
+        },
+        price,
+        match_state: scoreNum != null ? 'confirmed' : 'unmatched',
+      };
+    } catch {
+      return {
+        product: {
+          id: item.id,
+          name: item.name,
+          manufacturer: item.manufacturer,
+          model: item.name,
+          category: item.category as Category,
+          mpn: item.mpn ?? undefined,
+        },
+        variant: {
+          id: item.id,
+          product_id: item.id,
+          label: 'Standard',
+          configuration: {},
+        },
+        evaluation: {
+          evaluation_id: `none-${item.id}`,
+          variant_id: item.id,
+          model: { name: 'Review Master V1', version: 'pending' },
+          overall_score: null,
+          confidence: {
+            state: 'insufficient_evidence',
+            score: 0,
+            coverage: 0,
+            reasons: ['Catalog item not yet evaluated'],
+          },
+          parameters: [],
+          limitations: ['Evaluation pending'],
+          created_at: new Date().toISOString(),
+        },
+        price: null,
+        match_state: 'unmatched',
+      };
+    }
+  }
+
+  async listProducts(category?: Category): Promise<ProductSummary[]> {
+    const catalog = await this.getCatalogProducts({ category, limit: 20 });
+    return Promise.all(catalog.items.map((item) => this.buildProductSummary(item)));
   }
 
   async searchProducts(query: string, category?: Category): Promise<ProductSummary[]> {
-    const catalog = await this.getCatalogProducts({ q: query, category });
-    return catalog.items.map((item) => ({
-      product: {
-        id: item.id,
-        name: item.name,
-        manufacturer: item.manufacturer,
-        model: item.name,
-        category: item.category as Category,
-        mpn: item.mpn ?? undefined,
-      },
-      variant: {
-        id: `unevaluated-${item.id}`,
-        product_id: item.id,
-        label: 'Standard',
-        configuration: {},
-      },
-      evaluation: {
-        evaluation_id: `none-${item.id}`,
-        variant_id: `unevaluated-${item.id}`,
-        model: { name: 'Review Master V1', version: 'pending' },
-        overall_score: null,
-        confidence: {
-          state: 'insufficient_evidence',
-          score: 0,
-          coverage: 0,
-          reasons: ['Catalog item not yet evaluated'],
-        },
-        parameters: [],
-        limitations: ['Evaluation models scheduled for Phase B3/B4'],
-        created_at: new Date().toISOString(),
-      },
-      price: null,
-      match_state: 'unmatched',
-    }));
+    const catalog = await this.getCatalogProducts({ q: query, category, limit: 20 });
+    return Promise.all(catalog.items.map((item) => this.buildProductSummary(item)));
   }
 
   // --- Real Extraction & Evidence Endpoints (Phase B3) ---
@@ -493,22 +587,82 @@ export class HttpClient implements ApiClient {
       listings = [];
     }
 
-    const offers: Offer[] = (listings || []).map((l) => ({
-      offer_id: l.id || l.listing_id || 'offer-1',
-      seller: l.seller_name || l.marketplace_name || 'Marketplace Seller',
-      price: l.price ? Number(l.price) : 0,
-      currency: l.currency || 'INR',
-      availability: l.is_available ? 'in_stock' : 'out_of_stock',
-      source: l.marketplace_code || 'amazon_in',
-      observed_at: l.observed_at || l.created_at || new Date().toISOString(),
-      stale: false,
-    }));
+    const offers: Offer[] = [];
+    for (const l of (listings || [])) {
+      const anyL = l as any;
+      if (Array.isArray(anyL.offers) && anyL.offers.length > 0) {
+        for (const o of anyL.offers) {
+          offers.push({
+            offer_id: o.id || l.id || 'offer-1',
+            seller: o.seller || l.seller_name || 'Amazon India Seller',
+            price: o.current_price != null ? Number(o.current_price) : (l.price ? Number(l.price) : 0),
+            currency: o.currency || l.currency || 'INR',
+            availability: (o.availability === 'in_stock' || l.is_available) ? 'in_stock' : 'out_of_stock',
+            source: 'amazon_in',
+            observed_at: o.observed_at || l.observed_at || new Date().toISOString(),
+            stale: false,
+          });
+        }
+      } else if (l.price != null) {
+        offers.push({
+          offer_id: l.id || l.listing_id || 'offer-1',
+          seller: l.seller_name || l.marketplace_name || 'Marketplace Seller',
+          price: Number(l.price),
+          currency: l.currency || 'INR',
+          availability: l.is_available ? 'in_stock' : 'out_of_stock',
+          source: l.marketplace_code || 'amazon_in',
+          observed_at: l.observed_at || l.created_at || new Date().toISOString(),
+          stale: false,
+        });
+      }
+    }
 
-    // 5. Build specs from variant configuration and evidence
+    // 5. Build specs from normalized catalog attributes, variant configuration, and evidence
     const specs: SpecItem[] = [];
+    let normAttrs: Array<{
+      attribute_key: string;
+      attribute_name: string;
+      value_text?: string | null;
+      value_numeric?: number | string | null;
+      value_boolean?: boolean | null;
+      value_json?: unknown;
+      canonical_unit?: string | null;
+      original_unit?: string | null;
+      raw_value?: string | null;
+      validation_status?: string;
+    }> = [];
+    try {
+      normAttrs = await this.request<typeof normAttrs>(
+        `/api/v1/catalog/variants/${encodeURIComponent(variantId)}/attributes`
+      );
+    } catch {
+      normAttrs = [];
+    }
+
+    for (const attr of normAttrs) {
+      const val =
+        attr.value_numeric ??
+        attr.value_boolean ??
+        attr.value_text ??
+        (attr.value_json ? JSON.stringify(attr.value_json) : null);
+      const unit = attr.canonical_unit || attr.original_unit || '';
+      const displayVal = val !== null && val !== undefined
+        ? `${String(val)}${unit ? ` ${unit}` : ''}`
+        : null;
+      const prov = attr.raw_value
+        ? `normalized_catalog (raw: ${attr.raw_value}, ${attr.validation_status || 'valid'})`
+        : `normalized_catalog (${attr.validation_status || 'valid'})`;
+      specs.push({
+        key: attr.attribute_key,
+        label: attr.attribute_name || attr.attribute_key,
+        value: displayVal,
+        source: prov,
+      });
+    }
+
     const cfg = (variant.configuration || {}) as Record<string, unknown>;
     for (const [k, v] of Object.entries(cfg)) {
-      if (v !== undefined) {
+      if (v !== undefined && !specs.some((s) => s.key === k || s.key === k.replace(/_(gb|mah|inches)$/, ''))) {
         specs.push({
           key: k,
           label: k.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
@@ -664,25 +818,96 @@ export class HttpClient implements ApiClient {
       }));
   }
 
-  async compare(variantIds: string[]): Promise<ComparisonResult> {
+  async compare(variantIds: string[], sessionId?: string): Promise<ComparisonResult> {
     if (!variantIds || variantIds.length === 0) {
       throw new ApiError('invalid_argument', 'Select at least one product to compare.');
     }
-    const session = await this.request<{ id: string; status: string }>('/api/v1/comparisons', {
-      method: 'POST',
-      body: JSON.stringify({ title: 'Product Comparison' }),
-    });
 
-    for (const vId of variantIds) {
-      await this.request(`/api/v1/comparisons/${session.id}/items`, {
-        method: 'POST',
-        body: JSON.stringify({ variant_id: vId }),
-      });
+    const sameVariantSet = (a: string[], b: string[]) => {
+      if (a.length !== b.length) return false;
+      const setB = new Set(b);
+      return a.every((id) => setB.has(id));
+    };
+
+    let matrix: ApiComparisonMatrixResponse | null = null;
+
+    // 1. Reuse explicitly requested session ID if provided and matching
+    if (sessionId) {
+      try {
+        const existingMatrix = await this.request<ApiComparisonMatrixResponse>(
+          `/api/v1/comparisons/${sessionId}/matrix`
+        );
+        const matrixIds = existingMatrix.items.map((i) => i.variant_id);
+        if (sameVariantSet(variantIds, matrixIds)) {
+          matrix = existingMatrix;
+        }
+      } catch (err: unknown) {
+        // Never bypass ownership errors by silently creating a new session
+        if (err instanceof ApiError && (err.code === 'forbidden' || err.code === 'unauthorized')) {
+          throw err;
+        }
+      }
     }
 
-    const matrix = await this.request<ApiComparisonMatrixResponse>(
-      `/api/v1/comparisons/${session.id}/matrix`
-    );
+    // 2. Otherwise check if an active session already exists for this exact variant set
+    if (!matrix) {
+      const activeSessions = await this.request<
+        Array<{
+          id: string;
+          created_at?: string;
+          updated_at?: string;
+          items?: Array<{ variant_id?: string | null }>;
+        }>
+      >('/api/v1/comparisons?status=active').catch(() => []);
+
+      const matching = activeSessions.find((s) => {
+        const sIds = (s.items ?? [])
+          .map((i) => i.variant_id)
+          .filter((id): id is string => Boolean(id));
+        return sameVariantSet(variantIds, sIds);
+      });
+
+      if (matching) {
+        matrix = await this.request<ApiComparisonMatrixResponse>(
+          `/api/v1/comparisons/${matching.id}/matrix`
+        );
+      } else {
+        // 3. Create a new session; if active session limit is reached, archive only the oldest one
+        let session: { id: string; status: string };
+        try {
+          session = await this.request<{ id: string; status: string }>('/api/v1/comparisons', {
+            method: 'POST',
+            body: JSON.stringify({ title: 'Product Comparison' }),
+          });
+        } catch (err: unknown) {
+          if (err instanceof ApiError && err.code === 'conflict' && activeSessions.length > 0) {
+            const sorted = [...activeSessions].sort((a, b) =>
+              (a.updated_at ?? a.created_at ?? '').localeCompare(b.updated_at ?? b.created_at ?? '')
+            );
+            await this.request(`/api/v1/comparisons/${sorted[0].id}/archive`, {
+              method: 'POST',
+            }).catch(() => {});
+            session = await this.request<{ id: string; status: string }>('/api/v1/comparisons', {
+              method: 'POST',
+              body: JSON.stringify({ title: 'Product Comparison' }),
+            });
+          } else {
+            throw err;
+          }
+        }
+
+        for (const vId of variantIds) {
+          await this.request(`/api/v1/comparisons/${session.id}/items`, {
+            method: 'POST',
+            body: JSON.stringify({ variant_id: vId }),
+          });
+        }
+
+        matrix = await this.request<ApiComparisonMatrixResponse>(
+          `/api/v1/comparisons/${session.id}/matrix`
+        );
+      }
+    }
 
     const categoryKey = (matrix.category_key || 'smartphone') as Category;
     const items: ProductSummary[] = matrix.items.map((i) => ({
@@ -800,6 +1025,7 @@ export class HttpClient implements ApiClient {
     }));
 
     return {
+      session_id: matrix.session_id,
       category: categoryKey,
       items,
       views,
@@ -829,6 +1055,282 @@ export class HttpClient implements ApiClient {
   async getComparisonMatrix(sessionId: string, recalculate?: boolean): Promise<ApiComparisonMatrixResponse> {
     const q = recalculate ? '?recalculate=true' : '';
     return this.request<ApiComparisonMatrixResponse>(`/api/v1/comparisons/${sessionId}/matrix${q}`);
+  }
+
+  async getComparisonVerdict(
+    sessionId: string,
+    options?: { use_case?: string; priorities?: string[] },
+  ): Promise<ComparisonVerdict> {
+    return this.request<ComparisonVerdict>(`/api/v1/comparisons/${sessionId}/verdict`, {
+      method: 'POST',
+      body: JSON.stringify({
+        use_case: options?.use_case || null,
+        priorities: options?.priorities ?? [],
+      }),
+    });
+  }
+
+  // --- Phase 4 Ask AI ---
+
+  async listChatConversations(): Promise<ChatConversationSummary[]> {
+    return this.request<ChatConversationSummary[]>('/api/v1/chat/conversations');
+  }
+
+  async getChatConversation(conversationId: string): Promise<ChatConversationDetail> {
+    return this.request<ChatConversationDetail>(`/api/v1/chat/conversations/${conversationId}`);
+  }
+
+  async sendChatMessage(payload: {
+    conversation_id?: string;
+    message: string;
+    mode: 'discovery' | 'comparison';
+    comparison_session_id?: string;
+  }): Promise<ChatSendResponse> {
+    return this.request<ChatSendResponse>('/api/v1/chat/messages', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }, 30000);
+  }
+
+  async deleteChatConversation(conversationId: string): Promise<void> {
+    await this.request(`/api/v1/chat/conversations/${conversationId}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async searchDiscovery(query: string) {
+    return this.request<{
+      status: string;
+      shortlist: Array<{
+        candidate_id: string;
+        rank: number;
+        product_name: string;
+        variant_label?: string | null;
+        observed_price?: number | null;
+        currency?: string | null;
+        price_status: string;
+        source_url: string;
+        why_it_fits: string;
+        tradeoff_or_missing?: string | null;
+        caveats?: string[];
+      }>;
+      excluded_count?: number;
+      exclusion_reasons?: string[];
+      message?: string | null;
+    }>('/api/v1/discovery/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, max_results: 5 }),
+    }, 30000);
+  }
+
+  // --- Temporary Shopper Captures ---
+
+  async listMyCaptures(): Promise<CaptureSummary[]> {
+    return this.request<CaptureSummary[]>('/api/v1/captures?limit=10');
+  }
+
+  async getCaptureDetail(captureId: string): Promise<CaptureDetail> {
+    return this.request<CaptureDetail>(`/api/v1/captures/${captureId}`);
+  }
+
+  async retryCapture(captureId: string): Promise<CaptureDetail> {
+    return this.request<CaptureDetail>(`/api/v1/captures/${captureId}/retry`, {
+      method: 'POST',
+    });
+  }
+
+  async compareCaptures(captureIds: string[], sessionId?: string): Promise<ComparisonResult> {
+    if (!captureIds || captureIds.length === 0) {
+      throw new ApiError('invalid_argument', 'Select at least two captures to compare.');
+    }
+
+    const sameSet = (a: string[], b: string[]) => {
+      if (a.length !== b.length) return false;
+      const setB = new Set(b);
+      return a.every((id) => setB.has(id));
+    };
+
+    let matrix: ApiComparisonMatrixResponse | null = null;
+    if (sessionId) {
+      try {
+        const existingMatrix = await this.request<ApiComparisonMatrixResponse>(
+          `/api/v1/comparisons/${sessionId}/matrix`,
+        );
+        const matrixIds = existingMatrix.items.map((i) => i.variant_id);
+        if (sameSet(captureIds, matrixIds)) {
+          matrix = existingMatrix;
+        }
+      } catch (err: unknown) {
+        if (err instanceof ApiError && (err.code === 'forbidden' || err.code === 'unauthorized')) {
+          throw err;
+        }
+      }
+    }
+
+    if (!matrix) {
+      const activeSessions = await this.request<
+        Array<{
+          id: string;
+          created_at?: string;
+          updated_at?: string;
+          items?: Array<{ capture_id?: string | null; variant_id?: string | null }>;
+        }>
+      >('/api/v1/comparisons?status=active').catch(() => []);
+
+      const matching = activeSessions.find((s) => {
+        const sIds = (s.items ?? [])
+          .map((i) => i.capture_id || i.variant_id)
+          .filter((id): id is string => Boolean(id));
+        return sameSet(captureIds, sIds);
+      });
+
+      if (matching) {
+        matrix = await this.request<ApiComparisonMatrixResponse>(
+          `/api/v1/comparisons/${matching.id}/matrix`,
+        );
+      } else {
+        let session: { id: string; status: string };
+        try {
+          session = await this.request<{ id: string; status: string }>('/api/v1/comparisons', {
+            method: 'POST',
+            body: JSON.stringify({ title: 'Product Comparison' }),
+          });
+        } catch (err: unknown) {
+          if (err instanceof ApiError && err.code === 'conflict' && activeSessions.length > 0) {
+            const sorted = [...activeSessions].sort((a, b) =>
+              (a.updated_at ?? a.created_at ?? '').localeCompare(b.updated_at ?? b.created_at ?? ''),
+            );
+            await this.request(`/api/v1/comparisons/${sorted[0].id}/archive`, {
+              method: 'POST',
+            }).catch(() => {});
+            session = await this.request<{ id: string; status: string }>('/api/v1/comparisons', {
+              method: 'POST',
+              body: JSON.stringify({ title: 'Product Comparison' }),
+            });
+          } else {
+            throw err;
+          }
+        }
+
+        for (const cId of captureIds) {
+          await this.request(`/api/v1/comparisons/${session.id}/items`, {
+            method: 'POST',
+            body: JSON.stringify({ capture_id: cId }),
+          });
+        }
+
+        matrix = await this.request<ApiComparisonMatrixResponse>(
+          `/api/v1/comparisons/${session.id}/matrix`,
+        );
+      }
+    }
+
+    const categoryKey = (matrix.category_key || 'smartphone') as Category;
+    const items: ProductSummary[] = matrix.items.map((i) => ({
+      product: {
+        id: i.product_id || i.variant_id,
+        category: categoryKey,
+        name: i.product_name,
+        manufacturer: i.manufacturer,
+        model: i.product_name,
+        model_name: i.product_name,
+      },
+      variant: {
+        id: i.variant_id,
+        product_id: i.product_id || i.variant_id,
+        label: i.sku_label,
+        configuration: {},
+      },
+      evaluation: {
+        evaluation_id: i.evaluation.evaluation_id || i.variant_id,
+        variant_id: i.variant_id,
+        model: { name: 'Category Evaluation Model', version: i.evaluation.model_version || 'v1' },
+        overall_score: i.evaluation.overall_score,
+        confidence: {
+          state: (i.evaluation.confidence_state as any) || 'unavailable',
+          score: i.evaluation.confidence_score ?? 0,
+          coverage: i.evaluation.coverage ?? 0,
+          reasons: [],
+        },
+        parameters: i.evaluation.parameters.map((p) => ({
+          key: p.key,
+          name: p.name,
+          score: p.score,
+          weight: p.weight ?? 0,
+          status: (p.status as any) || (p.score !== null ? 'scored' : 'not_scored'),
+          is_critical: p.is_critical,
+          evidence: [],
+        })),
+        limitations: [],
+        created_at: new Date().toISOString(),
+      },
+      price: i.offer.current_price,
+      match_state: 'exact' as any,
+    }));
+
+    const views: VariantView[] = matrix.items.map((i) => ({
+      product: {
+        id: i.product_id || i.variant_id,
+        category: categoryKey,
+        name: i.product_name,
+        manufacturer: i.manufacturer,
+        model: i.product_name,
+        model_name: i.product_name,
+      },
+      variant: {
+        id: i.variant_id,
+        product_id: i.product_id || i.variant_id,
+        label: i.sku_label,
+        configuration: {},
+      },
+      match_state: 'exact' as any,
+      specs: Object.values(i.specifications).map((s) => ({
+        key: s.key,
+        label: s.display_label,
+        value: s.is_missing ? null : String(s.canonical_value ?? s.raw_value ?? ''),
+        unit: s.unit ?? undefined,
+        source: s.source_reference || 'capture',
+      })),
+      evaluation: {
+        evaluation_id: i.evaluation.evaluation_id || i.variant_id,
+        variant_id: i.variant_id,
+        model: { name: 'Category Evaluation Model', version: i.evaluation.model_version || 'v1' },
+        overall_score: i.evaluation.overall_score,
+        confidence: {
+          state: (i.evaluation.confidence_state as any) || 'unavailable',
+          score: i.evaluation.confidence_score ?? 0,
+          coverage: i.evaluation.coverage ?? 0,
+          reasons: [],
+        },
+        parameters: [],
+        limitations: [],
+        created_at: new Date().toISOString(),
+      },
+      explanation: {
+        text: 'Sourced from your temporary capture.',
+        ai_generated: false,
+        mode: 'template',
+        referenced_parameters: [],
+      },
+      community: {
+        status: 'unavailable',
+        sample_size: 0,
+        themes: [],
+        review_quality_signals: [],
+        ai_generated: false,
+      },
+      expert: { status: 'published', findings: [] },
+      offers: [],
+      marketplace_rating: null,
+      sample: false,
+    }));
+
+    return {
+      session_id: matrix.session_id,
+      category: categoryKey,
+      items,
+      views,
+    };
   }
 
   async parseRequirements(query: string, categoryHint?: string) {

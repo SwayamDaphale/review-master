@@ -9,6 +9,7 @@ from sqlalchemy import delete
 import app.worker.celery_app as ca
 from app.db.base import utc_now
 from app.models.operation import ImportToken
+from app.services.temporary_capture_service import TemporaryCaptureService
 from app.worker.services.job_service import DurableJobService
 
 logger = logging.getLogger("review_master.tasks.maintenance")
@@ -41,18 +42,23 @@ def register_maintenance_tasks(celery_app: Celery) -> None:
             res = db.execute(del_stmt)
             expired_tokens_count = int(getattr(res, "rowcount", 0) or 0)
 
+            # 3. Clean up expired temporary shopper captures & private S3 snapshots
+            expired_captures_count = TemporaryCaptureService(db).cleanup_expired_captures()
+
             db.commit()
 
             logger.info(
-                "Maintenance cleanup complete: %d stale jobs recovered, %d expired tokens removed.",
+                "Maintenance cleanup complete: %d stale jobs recovered, %d expired tokens removed, %d expired captures removed.",
                 len(recovered),
                 expired_tokens_count,
+                expired_captures_count,
             )
 
             return {
                 "recovered_jobs_count": len(recovered),
                 "recovered_jobs": recovered,
                 "expired_tokens_removed": expired_tokens_count,
+                "expired_captures_removed": expired_captures_count,
                 "status": "completed",
             }
 

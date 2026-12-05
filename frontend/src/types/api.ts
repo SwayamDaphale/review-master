@@ -100,6 +100,7 @@ export interface SpecItem {
   label: string;
   /** null means the value was not captured; shown as "Not captured", never as 0 */
   value: string | null;
+  unit?: string;
   source: string;
 }
 
@@ -193,9 +194,129 @@ export interface VariantView {
 }
 
 export interface ComparisonResult {
+  session_id?: string;
   category: Category;
   items: ProductSummary[];
   views: VariantView[];
+}
+
+export interface VerdictReason {
+  claim: string;
+  variant_id: string;
+  fact_key: string;
+  fact_label: string;
+  exact_value: string;
+  source_reference?: string | null;
+}
+
+export interface DerivedVariantMetrics {
+  variant_id: string;
+  sku_label: string;
+  capacity_gb?: number | null;
+  inr_per_tb?: number | null;
+  price_status: 'fresh' | 'stale' | 'missing';
+}
+
+export interface ComparisonVerdict {
+  session_id: string;
+  status: 'ready' | 'no_clear_winner' | 'unavailable';
+  recommended_variant_id?: string | null;
+  recommended_sku_label?: string | null;
+  headline: string;
+  use_case?: string | null;
+  priorities: string[];
+  assumptions: string[];
+  reasons: VerdictReason[];
+  main_tradeoff?: string | null;
+  alternative_variant_id?: string | null;
+  missing_or_conflicting_evidence: string[];
+  derived_metrics: DerivedVariantMetrics[];
+  error_detail?: string | null;
+}
+
+export interface DiscoveryShortlistItem {
+  candidate_id: string;
+  rank: number;
+  product_name: string;
+  variant_label?: string | null;
+  variant_state: 'resolved' | 'unresolved';
+  listing_id?: string | null;
+  observed_price?: number | null;
+  currency?: string | null;
+  price_status: 'confirmed' | 'uncertain' | 'missing' | 'stale';
+  source_url: string;
+  availability?: string | null;
+  observed_at?: string | null;
+  why_it_fits: string;
+  tradeoff_or_missing?: string | null;
+  caveats: string[];
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  shortlist: DiscoveryShortlistItem[];
+  created_at: string;
+}
+
+export interface ChatConversationSummary {
+  id: string;
+  mode: 'discovery' | 'comparison';
+  title: string;
+  comparison_session_id?: string | null;
+  context_label?: string | null;
+  last_activity_at: string;
+  created_at: string;
+}
+
+export interface ChatConversationDetail extends ChatConversationSummary {
+  context_snapshot: Record<string, unknown>;
+  messages: ChatMessage[];
+}
+
+export interface ChatSendResponse {
+  conversation: ChatConversationDetail;
+  assistant_message: ChatMessage;
+  evicted_conversation_ids: string[];
+}
+
+export interface CaptureSummary {
+  id: string;
+  ingestion_job_id?: string | null;
+  marketplace: string;
+  external_id?: string | null;
+  source_url: string;
+  title: string;
+  brand?: string | null;
+  variant_label?: string | null;
+  category_key: string;
+  price_amount?: number | null;
+  currency?: string | null;
+  status: 'processing' | 'ready' | 'classification_failed' | 'expired';
+  classification_status?: string | null;
+  error_message?: string | null;
+  expires_at: string;
+  created_at: string;
+}
+
+export interface CaptureSpecItem {
+  key: string;
+  label: string;
+  value: string | number | boolean | null;
+  raw_value?: string | null;
+  unit?: string | null;
+  is_missing: boolean;
+  source_reference?: string | null;
+}
+
+export interface CaptureDetail extends CaptureSummary {
+  availability?: string | null;
+  rating?: number | null;
+  review_count?: number | null;
+  observed_at?: string | null;
+  specs: CaptureSpecItem[];
+  uncertainties: string[];
 }
 
 export interface ExtractedSmartphone {
@@ -290,6 +411,7 @@ export interface ApiComparisonMatrixItem {
       canonical_value: unknown;
       unit: string | null;
       is_missing: boolean;
+      source_reference?: string | null;
     }
   >;
   evaluation: {

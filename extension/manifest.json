@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Review Master - Smartphone Extractor",
+  "name": "Review Master - Product Extractor",
   "version": "1.0.0",
-  "description": "User-initiated Amazon India smartphone information extraction and verification tool.",
+  "description": "User-initiated Amazon India product information extraction and verification tool.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -10,7 +10,10 @@
   },
   "action": {
     "default_popup": "popup/popup.html",
-    "default_title": "Review Master - Extract Smartphone Info"
+    "default_title": "Review Master - Extract Product Info"
+  },
+  "background": {
+    "service_worker": "src/background.js"
   },
   "permissions": [
     "activeTab",
@@ -19,6 +22,8 @@
   ],
   "host_permissions": [
     "https://www.amazon.in/*",
-    "https://amazon.in/*"
+    "https://amazon.in/*",
+    "http://localhost:8000/*",
+    "http://127.0.0.1:8000/*"
   ]
 }

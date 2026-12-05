@@ -21,8 +21,9 @@ if (isProduction && clientMode === 'mock') {
 }
 
 // In production builds, real API mode is mandatory.
-// In development and test environments, real API is enabled via VITE_API_CLIENT=real.
-export const isRealApiMode: boolean = isProduction || clientMode === 'real';
+// Defaults to real API unless explicitly set to 'mock'.
+const isTest = import.meta.env.MODE === 'test';
+export const isRealApiMode: boolean = isProduction || (!isTest && clientMode !== 'mock');
 export const isDemoMode: boolean = !isRealApiMode;
 
 export const api: ApiClient = isRealApiMode ? httpClient : mockApi;

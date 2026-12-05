@@ -24,7 +24,7 @@ NVIDIA_API_ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
 class NvidiaProvider(LLMProvider):
     """NVIDIA NIM API provider adapter."""
 
-    def __init__(self, api_key: str | None, model: str = "meta/llama-3.3-70b-instruct"):
+    def __init__(self, api_key: str | None, model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"):
         self._api_key = api_key
         self._model = model
 

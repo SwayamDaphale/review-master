@@ -6,7 +6,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.core.auth import AuthenticatedUser, require_permissions
+from app.core.auth import AuthenticatedUser, get_optional_user, require_permissions
 from app.core.permissions import Permission, RoleName
 from app.core.rate_limit import comparison_limiter
 from app.db.dependencies import get_db
@@ -22,7 +22,9 @@ from app.schemas.comparison import (
     ComparisonSessionSchema,
     CreateComparisonSessionRequest,
 )
+from app.schemas.verdict import ComparisonVerdictRequest, ComparisonVerdictResponse
 from app.services.comparison_service import ComparisonService
+from app.services.verdict_service import VerdictService
 
 router = APIRouter(
     prefix="/comparisons",
@@ -137,10 +139,11 @@ def list_sessions(
                     session_id=i.session_id,
                     product_id=i.product_id,
                     variant_id=i.variant_id,
+                    capture_id=i.capture_id,
                     position=i.position,
                     created_at=i.created_at,
-                    product_name=i.product.name if i.product else None,
-                    sku_label=i.variant.sku_label if i.variant else None,
+                    product_name=i.capture.title if i.capture else (i.product.name if i.product else None),
+                    sku_label=(i.capture.variant_label or i.capture.title) if i.capture else (i.variant.sku_label if i.variant else None),
                 )
                 for i in s.items
             ],
@@ -189,10 +192,11 @@ def get_session(
                 session_id=item.session_id,
                 product_id=item.product_id,
                 variant_id=item.variant_id,
+                capture_id=item.capture_id,
                 position=item.position,
                 created_at=item.created_at,
-                product_name=item.product.name if item.product else None,
-                sku_label=item.variant.sku_label if item.variant else None,
+                product_name=item.capture.title if item.capture else (item.product.name if item.product else None),
+                sku_label=(item.capture.variant_label or item.capture.title) if item.capture else (item.variant.sku_label if item.variant else None),
             )
             for item in session.items
         ],
@@ -264,11 +268,24 @@ def add_item_to_session(
 
     _verify_session_ownership(session, current_user)
 
+    if payload.capture_id is not None:
+        try:
+            return service.add_capture_to_session(
+                session_id=session.id,
+                capture_id=payload.capture_id,
+                position=payload.position,
+            )
+        except ComparisonValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(exc),
+            )
+
     target_variant_id = payload.variant_id or payload.product_id
     if not target_variant_id:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Either variant_id or product_id must be provided.",
+            detail="Either capture_id, variant_id, or product_id must be provided.",
         )
 
     try:
@@ -351,3 +368,33 @@ def get_comparison_matrix(
     _verify_session_ownership(session, current_user)
 
     return service.get_comparison_matrix(session_id, force_recalculate=recalculate)
+
+
+@router.post(
+    "/{session_id}/verdict",
+    response_model=ComparisonVerdictResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Generate qualitative comparison verdict",
+    description="Authorizes session ownership, loads ComparisonFacts, and returns a fact-validated qualitative verdict.",
+)
+async def generate_comparison_verdict(
+    session_id: uuid.UUID,
+    payload: ComparisonVerdictRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        AuthenticatedUser, Depends(require_permissions(Permission.COMPARISON_READ))
+    ],
+) -> ComparisonVerdictResponse:
+    """Generate a fact-validated qualitative verdict for an authorized comparison session."""
+    service = ComparisonService(db)
+    session = service.get_session(session_id)
+    if not session:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Comparison session '{session_id}' not found.",
+        )
+
+    _verify_session_ownership(session, current_user)
+
+    verdict_service = VerdictService(db)
+    return await verdict_service.generate_verdict(session_id, payload)

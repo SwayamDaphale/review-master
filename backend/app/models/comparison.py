@@ -21,6 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, utc_now
 
 if TYPE_CHECKING:
+    from app.models.capture import TemporaryCapture
     from app.models.category import Category
     from app.models.identity import User
     from app.models.product import Product
@@ -87,15 +88,21 @@ class ComparisonItem(Base, UUIDPrimaryKeyMixin):
         nullable=False,
         index=True,
     )
-    product_id: Mapped[uuid.UUID] = mapped_column(
+    product_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("products.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     variant_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("variants.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    capture_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("temporary_captures.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
@@ -115,12 +122,16 @@ class ComparisonItem(Base, UUIDPrimaryKeyMixin):
         "ComparisonSession",
         back_populates="items",
     )
-    product: Mapped["Product"] = relationship(
+    product: Mapped["Product | None"] = relationship(
         "Product",
         lazy="joined",
     )
     variant: Mapped["Variant | None"] = relationship(
         "Variant",
+        lazy="joined",
+    )
+    capture: Mapped["TemporaryCapture | None"] = relationship(
+        "TemporaryCapture",
         lazy="joined",
     )
 
@@ -130,5 +141,10 @@ class ComparisonItem(Base, UUIDPrimaryKeyMixin):
             "product_id",
             "variant_id",
             name="uq_comparison_items_session_product_variant",
+        ),
+        UniqueConstraint(
+            "session_id",
+            "capture_id",
+            name="uq_comparison_items_session_capture",
         ),
     )

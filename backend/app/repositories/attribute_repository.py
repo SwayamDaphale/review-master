@@ -58,7 +58,7 @@ class AttributeRepository:
         stmt = select(AttributeDefinition).where(AttributeDefinition.key == key)
         if category_id:
             stmt = stmt.where(AttributeDefinition.category_id == category_id)
-        return db.execute(stmt).scalar_one_or_none()
+        return db.execute(stmt).scalars().first()
 
     @staticmethod
     def list_definitions(

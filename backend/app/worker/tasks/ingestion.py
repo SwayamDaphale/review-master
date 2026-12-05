@@ -7,7 +7,9 @@ from typing import Any
 from celery import Celery, Task  # type: ignore[import-untyped]
 
 import app.worker.celery_app as ca
+from app.models.extraction import IngestionJob
 from app.services.ingestion_service import IngestionService
+from app.services.temporary_capture_service import TemporaryCaptureService
 from app.worker.services.job_service import DurableJobService
 
 logger = logging.getLogger("review_master.tasks.ingestion")
@@ -50,9 +52,13 @@ def register_ingestion_tasks(celery_app: Celery) -> None:
             job_service.start_job(job_id, worker_id=worker_id)
             db.commit()
 
-            # 3. Execute canonical ingestion pipeline
-            service = IngestionService(db)
-            result = service.process_canonical_ingestion(job_id)
+            # 3. Route temporary shopper captures vs canonical ingestion
+            job_row = db.get(IngestionJob, job_id)
+            if job_row and job_row.job_type == "temporary_capture":
+                result = TemporaryCaptureService(db).process_capture(job_id)
+            else:
+                service = IngestionService(db)
+                result = service.process_canonical_ingestion(job_id)
             job_service.complete_job(job_id, result_payload=result)
             db.commit()
             return result

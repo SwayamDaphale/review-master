@@ -125,6 +125,47 @@ SEED_CATALOG: list[dict[str, Any]] = [
             },
         ],
     },
+    {
+        "category_key": "smartphone",
+        "family_name": "Redmi Note Series",
+        "manufacturer": "Redmi",
+        "product_name": "Redmi Note 15 SE 5G",
+        "mpn": "REDMI-N15SE",
+        "gtin": "890000000001",
+        "generation": "2024",
+        "variants": [
+            {
+                "sku_label": "Redmi Note 15 SE 5G (6GB RAM, 128GB, Crimson Red)",
+                "configuration": {
+                    "ram_gb": 6,
+                    "storage_gb": 128,
+                    "color": "Crimson Red",
+                    "display_size_inches": 6.77,
+                    "battery_capacity_mah": 5800,
+                },
+            },
+        ],
+    },
+    {
+        "category_key": "smartphone",
+        "family_name": "OnePlus Nord Series",
+        "manufacturer": "OnePlus",
+        "product_name": "OnePlus Nord 6",
+        "mpn": "OP-NORD6",
+        "gtin": "890000000002",
+        "generation": "2024",
+        "variants": [
+            {
+                "sku_label": "OnePlus Nord 6 (8GB RAM, 256GB, Pitch Black)",
+                "configuration": {
+                    "ram_gb": 8,
+                    "storage_gb": 256,
+                    "color": "Pitch Black",
+                    "battery_capacity_mah": 9000,
+                },
+            },
+        ],
+    },
     # --- Laptops ---
     {
         "category_key": "laptop",
@@ -439,7 +480,9 @@ def seed_database(db: Session) -> dict[str, int]:
 
     attr_map = {}
     for attr_spec in CORE_ATTRIBUTES:
-        existing_attr = AttributeRepository.get_definition_by_key(db, attr_spec["key"])
+        existing_attr = AttributeRepository.get_definition_by_key(
+            db, attr_spec["key"], category_id=phone_cat.id if phone_cat else None
+        )
         if not existing_attr:
             existing_attr = AttributeRepository.create_definition(
                 db,

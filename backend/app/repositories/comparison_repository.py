@@ -5,6 +5,7 @@ import uuid
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, selectinload
 
+from app.models.capture import TemporaryCapture
 from app.models.comparison import ComparisonItem, ComparisonSession
 from app.models.variant import Variant
 
@@ -120,6 +121,7 @@ class ComparisonRepository:
             .options(
                 selectinload(ComparisonSession.items).joinedload(ComparisonItem.product),
                 selectinload(ComparisonSession.items).joinedload(ComparisonItem.variant),
+                selectinload(ComparisonSession.items).joinedload(ComparisonItem.capture),
                 selectinload(ComparisonSession.category),
             )
         )
@@ -138,6 +140,7 @@ class ComparisonRepository:
             .options(
                 selectinload(ComparisonSession.items).joinedload(ComparisonItem.product),
                 selectinload(ComparisonSession.items).joinedload(ComparisonItem.variant),
+                selectinload(ComparisonSession.items).joinedload(ComparisonItem.capture),
                 selectinload(ComparisonSession.category),
             )
             .order_by(ComparisonSession.updated_at.desc())
@@ -159,6 +162,7 @@ class ComparisonRepository:
             .options(
                 selectinload(ComparisonSession.items).joinedload(ComparisonItem.product),
                 selectinload(ComparisonSession.items).joinedload(ComparisonItem.variant),
+                selectinload(ComparisonSession.items).joinedload(ComparisonItem.capture),
                 selectinload(ComparisonSession.category),
             )
             .order_by(ComparisonSession.updated_at.desc())
@@ -241,6 +245,75 @@ class ComparisonRepository:
             session_id=session.id,
             product_id=product.id,
             variant_id=variant.id,
+            position=position,
+        )
+        db.add(item)
+        db.flush()
+        return item
+
+    @classmethod
+    def add_capture(
+        cls,
+        db: Session,
+        *,
+        session: ComparisonSession,
+        capture_id: uuid.UUID,
+        position: int | None = None,
+    ) -> ComparisonItem:
+        """Add a temporary shopper capture to a comparison session."""
+        if session.status != "active":
+            raise ComparisonValidationError(
+                f"Cannot modify comparison session in '{session.status}' status. Only active sessions can be modified."
+            )
+
+        capture = db.get(TemporaryCapture, capture_id)
+        if not capture:
+            raise ComparisonValidationError(f"Capture '{capture_id}' not found.")
+
+        if session.user_id is not None and capture.user_id is not None and session.user_id != capture.user_id:
+            raise ComparisonValidationError("Forbidden: Cannot add another account's capture.")
+
+        if session.user_id is not None and capture.user_id is None:
+            capture.user_id = session.user_id
+
+        # Check category label compatibility against existing captures in the session
+        incoming_cat = (capture.category_key or "").strip().lower()
+        generic_cats = {"", "pending", "unknown", "general", "uncategorized"}
+        if incoming_cat not in generic_cats:
+            for existing_item in session.items:
+                if existing_item.capture is not None:
+                    existing_cat = (existing_item.capture.category_key or "").strip().lower()
+                    if existing_cat not in generic_cats and existing_cat != incoming_cat:
+                        raise ComparisonValidationError(
+                            f"Cross-category comparison is not allowed ('{existing_cat}' vs '{incoming_cat}')."
+                        )
+
+        existing = db.execute(
+            select(ComparisonItem).where(
+                ComparisonItem.session_id == session.id,
+                ComparisonItem.capture_id == capture.id,
+            )
+        ).scalar_one_or_none()
+        if existing:
+            raise ComparisonValidationError(f"Capture '{capture_id}' is already in this comparison session.")
+
+        current_count = (
+            db.execute(select(func.count(ComparisonItem.id)).where(ComparisonItem.session_id == session.id)).scalar()
+            or 0
+        )
+        if current_count >= cls.MAX_ITEMS_PER_SESSION:
+            raise ComparisonValidationError(
+                f"Maximum {cls.MAX_ITEMS_PER_SESSION} items allowed per comparison session."
+            )
+
+        if position is None:
+            position = current_count
+
+        item = ComparisonItem(
+            session_id=session.id,
+            product_id=None,
+            variant_id=None,
+            capture_id=capture.id,
             position=position,
         )
         db.add(item)

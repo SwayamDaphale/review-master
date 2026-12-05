@@ -57,9 +57,15 @@ cors_origins = (
     if isinstance(settings.CORS_ORIGINS, list)
     else [settings.CORS_ORIGINS]
 )
+if "http://127.0.0.1:5173" not in cors_origins:
+    cors_origins.append("http://127.0.0.1:5173")
+if "http://localhost:5173" not in cors_origins:
+    cors_origins.append("http://localhost:5173")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=cors_origins,
+    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1)(:[0-9]+)?|chrome-extension://[a-z]+)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

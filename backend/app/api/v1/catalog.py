@@ -7,13 +7,19 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.auth import AuthenticatedUser, require_permissions
+from app.core.auth import AuthenticatedUser, get_optional_user, require_permissions
 from app.core.permissions import Permission
 from app.db.dependencies import get_db
-from app.models.attribute import AttributeDefinition
+from app.models.attribute import AttributeDefinition, VariantAttributeValue
 from app.models.unit import UnitDefinition
 from app.models.variant import Variant
 from app.repositories.attribute_repository import AttributeRepository
+from app.schemas.classification import (
+    ClassificationReviewApproveRequest,
+    ListingClassificationRequest,
+    ListingClassificationResponse,
+)
+from app.services.llm_classification import ListingClassificationService
 from app.schemas.catalog_intelligence import (
     AttributeDefinitionCreate,
     AttributeDefinitionResponse,
@@ -295,3 +301,102 @@ def validate_variant_endpoint(
             k: str(v) for k, v in report.validated_attributes.items()
         },
     )
+
+
+@router.get(
+    "/variants/{variant_id}/attributes",
+    response_model=list[VariantAttributeValueResponse],
+    summary="List normalized attributes for a variant",
+    description="Retrieve normalized attribute values, units, and raw provenance for a canonical variant.",
+)
+def get_variant_attributes(
+    variant_id: uuid.UUID,
+    db: Annotated[Session, Depends(get_db)],
+) -> list[VariantAttributeValueResponse]:
+    """List normalized attribute values for a variant."""
+    variant = db.get(Variant, variant_id)
+    if not variant:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Variant not found."
+        )
+
+    stmt = select(VariantAttributeValue).where(
+        VariantAttributeValue.variant_id == variant_id
+    )
+    rows = list(db.execute(stmt).scalars().all())
+    results: list[VariantAttributeValueResponse] = []
+    for vav in rows:
+        results.append(
+            VariantAttributeValueResponse(
+                id=vav.id,
+                variant_id=vav.variant_id,
+                attribute_id=vav.attribute_id,
+                attribute_key=vav.attribute_definition.key,
+                attribute_name=vav.attribute_definition.name,
+                value_text=vav.value_text,
+                value_numeric=vav.value_numeric,
+                value_boolean=vav.value_boolean,
+                value_json=vav.value_json,
+                raw_value=vav.raw_value,
+                original_unit=vav.original_unit,
+                canonical_unit=vav.canonical_unit,
+                confidence=vav.confidence,
+                validation_status=vav.validation_status,
+            )
+        )
+    return results
+
+
+@router.post(
+    "/classify-listing",
+    response_model=ListingClassificationResponse,
+    summary="Classify marketplace listing and normalize attributes via LLM",
+    description=(
+        "Classifies page-visible listing data against existing categories and attributes. "
+        "Unknown categories, new attribute definitions, or low-confidence matches are queued for review."
+    ),
+)
+def classify_listing_endpoint(
+    payload: ListingClassificationRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        AuthenticatedUser | None, Depends(get_optional_user)
+    ] = None,
+) -> ListingClassificationResponse:
+    """Run schema-validated LLM classification on extracted listing facts."""
+    service = ListingClassificationService(db)
+    return service.classify_listing(payload)
+
+
+@router.post(
+    "/classification-reviews/{review_id}/approve",
+    summary="Approve proposed category and attribute definitions",
+    description="Persists reviewed category and typed attribute definitions through normal catalog writes.",
+)
+def approve_classification_review_endpoint(
+    review_id: uuid.UUID,
+    payload: ClassificationReviewApproveRequest,
+    db: Annotated[Session, Depends(get_db)],
+    current_user: Annotated[
+        AuthenticatedUser, Depends(require_permissions(Permission.CATALOG_MANAGE))
+    ],
+) -> dict[str, object]:
+    """Approve a pending classification review item."""
+    reviewer_uuid = None
+    try:
+        reviewer_uuid = uuid.UUID(current_user.id)
+    except (ValueError, TypeError):
+        pass
+
+    service = ListingClassificationService(db)
+    try:
+        return service.approve_classification_review(
+            review_id=review_id,
+            payload=payload,
+            reviewer_id=reviewer_uuid,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc

@@ -1,5 +1,11 @@
 import type {
+  CaptureDetail,
+  CaptureSummary,
+  ChatConversationDetail,
+  ChatConversationSummary,
+  ChatSendResponse,
   ComparisonResult,
+  ComparisonVerdict,
   ExtractedSmartphone,
   MatchResult,
   PriceHistory,
@@ -24,7 +30,47 @@ export interface ApiClient {
   getVariantView(variantId: string): Promise<VariantView>;
   getPriceHistory(variantId: string): Promise<PriceHistory>;
   getSummaries(variantIds: string[]): Promise<ProductSummary[]>;
-  compare(variantIds: string[]): Promise<ComparisonResult>;
+  compare(variantIds: string[], sessionId?: string): Promise<ComparisonResult>;
+  getComparisonVerdict?(
+    sessionId: string,
+    options?: { use_case?: string; priorities?: string[] },
+  ): Promise<ComparisonVerdict>;
+
+  // Phase 4 Ask AI
+  listChatConversations?(): Promise<ChatConversationSummary[]>;
+  getChatConversation?(conversationId: string): Promise<ChatConversationDetail>;
+  sendChatMessage?(payload: {
+    conversation_id?: string;
+    message: string;
+    mode: 'discovery' | 'comparison';
+    comparison_session_id?: string;
+  }): Promise<ChatSendResponse>;
+  deleteChatConversation?(conversationId: string): Promise<void>;
+  searchDiscovery?(query: string): Promise<{
+    status: string;
+    shortlist: Array<{
+      candidate_id: string;
+      rank: number;
+      product_name: string;
+      variant_label?: string | null;
+      observed_price?: number | null;
+      currency?: string | null;
+      price_status: string;
+      source_url: string;
+      why_it_fits: string;
+      tradeoff_or_missing?: string | null;
+      caveats?: string[];
+    }>;
+    excluded_count?: number;
+    exclusion_reasons?: string[];
+    message?: string | null;
+  }>;
+
+  // Temporary shopper captures
+  listMyCaptures?(): Promise<CaptureSummary[]>;
+  getCaptureDetail?(captureId: string): Promise<CaptureDetail>;
+  retryCapture?(captureId: string): Promise<CaptureDetail>;
+  compareCaptures?(captureIds: string[], sessionId?: string): Promise<ComparisonResult>;
   matchExtracted(extracted: ExtractedSmartphone): Promise<MatchResult>;
   submitExtraction?(payload: unknown): Promise<unknown>;
 

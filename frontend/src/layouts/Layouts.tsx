@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { Logo, ThemeToggle } from '../components/misc';
 import { UserMenu } from '../components/UserMenu';
-import { SearchBox } from '../components/SearchBox';
 import { SampleBadge } from '../components/trust';
 import { Notice } from '../components/states';
+import { ChatLauncher } from '../components/ChatLauncher';
+import { ChatDrawer } from '../components/ChatDrawer';
 import { useSiteSettings } from '../state/siteSettings';
 import { useAdmin } from '../lib/adminAuth';
 import { isDemoMode } from '../api';
@@ -90,8 +91,8 @@ export function PublicLayout() {
           <div className="header-actions">
             <ThemeToggle />
             <UserMenu />
-            <Link to="/app" className="btn btn-primary btn-sm">
-              Open the app
+            <Link to="/app/compare" className="btn btn-primary btn-sm">
+              Compare products
             </Link>
             <button
               type="button"
@@ -125,13 +126,15 @@ export function PublicLayout() {
             </p>
           </div>
           <nav className="footer-links" aria-label="Footer">
-            <Link to="/app">Open the app</Link>
+            <Link to="/app/compare">Compare</Link>
             <Link to="/extension">Browser extension</Link>
             <Link to="/login">Sign in</Link>
             <Link to="/admin/login">Admin</Link>
           </nav>
         </div>
       </footer>
+      <ChatLauncher />
+      <ChatDrawer />
     </>
   );
 }
@@ -142,16 +145,14 @@ export function AppLayout() {
   const { pathname } = useLocation();
   const [menu, setMenu] = useState(false);
   useEffect(() => setMenu(false), [pathname]);
-  const onExplore = pathname === '/app' || pathname === '/app/';
   const nav = (
     <>
-      <NavLink to="/app" end>
-        Explore
-      </NavLink>
-      {settings.features.compare ? <NavLink to="/app/compare">Compare</NavLink> : null}
+      {settings.features.compare ? (
+        <NavLink to="/app/compare" end>
+          Compare
+        </NavLink>
+      ) : null}
       <NavLink to="/app/recommendations">Recommendations</NavLink>
-      <NavLink to="/app/saved">Saved</NavLink>
-      {settings.features.importTool ? <NavLink to="/app/import">Import</NavLink> : null}
     </>
   );
   return (
@@ -161,15 +162,10 @@ export function AppLayout() {
       <SiteBanner />
       <header className="site-header">
         <div className="container site-header__inner">
-          <Logo to="/app" />
+          <Logo to="/" />
           <nav className="nav nav--desktop" aria-label="App">
             {nav}
           </nav>
-          {!onExplore ? (
-            <div className="header-search">
-              <SearchBox size="sm" />
-            </div>
-          ) : null}
           <div className="header-actions">
             <ThemeToggle />
             <UserMenu />
@@ -194,7 +190,7 @@ export function AppLayout() {
         ) : null}
       </header>
       <main id="main" className="container app-main">
-        {settings.showSampleNotice ? (
+        {isDemoMode && settings.showSampleNotice ? (
           <div className="sample-strip">
             <SampleBadge />
             <span className="small muted">
@@ -218,6 +214,8 @@ export function AppLayout() {
           <Outlet />
         )}
       </main>
+      <ChatLauncher />
+      <ChatDrawer />
     </>
   );
 }

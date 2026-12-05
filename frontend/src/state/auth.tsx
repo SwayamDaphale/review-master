@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { STORAGE_KEYS, useStoredState } from '../lib/storage';
 import { sessionFromCredential } from '../auth/google';
 import { httpClient } from '../api/httpClient';
@@ -30,6 +31,7 @@ function isFresh(s: Session | null): s is Session {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
   const [stored, setStored] = useStoredState<Session | null>(STORAGE_KEYS.session, null);
   const [isInitializing, setIsInitializing] = useState(isRealApiMode && !!stored?.accessToken);
   const session = isFresh(stored) ? stored : null;
@@ -90,19 +92,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signInWithGoogle = useCallback(
     (credential: string) => {
       try {
+        queryClient.clear();
         setStored(sessionFromCredential(credential));
         return { ok: true as const };
       } catch (e) {
         return { ok: false as const, error: e instanceof Error ? e.message : 'Sign-in failed.' };
       }
     },
-    [setStored],
+    [queryClient, setStored],
   );
 
   const signInWithEmail = useCallback(
     async (email: string, password: string) => {
       try {
         const tokens = await httpClient.login(email, password);
+        queryClient.clear();
         setStored({
           provider: 'local',
           sub: tokens.user.id,
@@ -117,13 +121,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { ok: false as const, error: e instanceof Error ? e.message : 'Authentication failed.' };
       }
     },
-    [setStored],
+    [queryClient, setStored],
   );
 
   const registerWithEmail = useCallback(
     async (email: string, password: string, displayName?: string) => {
       try {
         const tokens = await httpClient.register(email, password, displayName);
+        queryClient.clear();
         setStored({
           provider: 'local',
           sub: tokens.user.id,
@@ -138,10 +143,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { ok: false as const, error: e instanceof Error ? e.message : 'Registration failed.' };
       }
     },
-    [setStored],
+    [queryClient, setStored],
   );
 
   const signInDemo = useCallback(() => {
+    queryClient.clear();
     setStored({
       provider: 'demo',
       sub: 'demo-user',
@@ -150,13 +156,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signedInAt: new Date().toISOString(),
       roles: ['consumer'],
     });
-  }, [setStored]);
+  }, [queryClient, setStored]);
 
   const signOut = useCallback(() => {
     httpClient.logout().catch(() => {});
     window.google?.accounts?.id?.disableAutoSelect?.();
+    queryClient.clear();
     setStored(null);
-  }, [setStored]);
+  }, [queryClient, setStored]);
 
   const value = useMemo(
     () => ({

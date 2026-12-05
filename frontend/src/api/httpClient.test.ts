@@ -323,4 +323,111 @@ describe('HttpClient', () => {
       code: 'conflict',
     });
   });
+
+  it('reuses provided sessionId in compare() without creating a new session', async () => {
+    const client = new HttpClient('http://localhost:8000');
+    const matrixPayload = {
+      session_id: 'sess-existing-1',
+      title: 'Product Comparison',
+      status: 'active',
+      category_id: 'cat-ssd',
+      category_name: 'External SSDs',
+      category_key: 'external_ssd',
+      item_count: 2,
+      specification_keys: [{ key: 'storage', label: 'Storage Capacity' }],
+      items: [
+        {
+          variant_id: 'v-1',
+          product_id: 'p-1',
+          product_name: 'SanDisk Portable SSD',
+          manufacturer: 'SanDisk',
+          sku_label: 'SanDisk Portable SSD (1TB)',
+          position: 1,
+          specifications: {
+            storage: { key: 'storage', display_label: 'Storage Capacity', raw_value: '1 TB', canonical_value: 1000, unit: 'GB', is_missing: false },
+          },
+          evaluation: { confidence_state: 'unavailable', parameters: [] },
+          offer: { current_price: 8999, currency: 'INR', is_stale: false, is_available: true },
+          community: { total_reviews_analyzed: 0, sentiment_distribution: {}, key_pros: [], key_cons: [] },
+        },
+        {
+          variant_id: 'v-2',
+          product_id: 'p-2',
+          product_name: 'SanDisk Portable SSD',
+          manufacturer: 'SanDisk',
+          sku_label: 'SanDisk Portable SSD (2TB)',
+          position: 2,
+          specifications: {
+            storage: { key: 'storage', display_label: 'Storage Capacity', raw_value: '2 TB', canonical_value: 2000, unit: 'GB', is_missing: false },
+          },
+          evaluation: { confidence_state: 'unavailable', parameters: [] },
+          offer: { current_price: 15999, currency: 'INR', is_stale: false, is_available: true },
+          community: { total_reviews_analyzed: 0, sentiment_distribution: {}, key_pros: [], key_cons: [] },
+        },
+      ],
+    };
+
+    const mockFetch = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => matrixPayload,
+    });
+    globalThis.fetch = mockFetch;
+
+    const res = await client.compare(['v-1', 'v-2'], 'sess-existing-1');
+    expect(res.session_id).toBe('sess-existing-1');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/comparisons/sess-existing-1/matrix',
+      expect.anything(),
+    );
+  });
+
+  it('reuses matching active session when sessionId is omitted and propagates 403 ownership error', async () => {
+    const client = new HttpClient('http://localhost:8000');
+    const mockFetch = vi.fn().mockImplementation(async (url: string) => {
+      if (url.endsWith('/api/v1/comparisons?status=active')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { id: 'sess-active-match', items: [{ variant_id: 'v-1' }, { variant_id: 'v-2' }] },
+          ],
+        };
+      }
+      if (url.endsWith('/api/v1/comparisons/sess-active-match/matrix')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            session_id: 'sess-active-match',
+            status: 'active',
+            category_key: 'external_ssd',
+            item_count: 2,
+            specification_keys: [],
+            items: [
+              { variant_id: 'v-1', product_id: 'p-1', product_name: 'SSD 1', manufacturer: 'SanDisk', sku_label: '1TB', position: 1, specifications: {}, evaluation: { confidence_state: 'unavailable', parameters: [] }, offer: { current_price: 8999, currency: 'INR', is_stale: false, is_available: true }, community: { total_reviews_analyzed: 0, sentiment_distribution: {}, key_pros: [], key_cons: [] } },
+              { variant_id: 'v-2', product_id: 'p-2', product_name: 'SSD 2', manufacturer: 'SanDisk', sku_label: '2TB', position: 2, specifications: {}, evaluation: { confidence_state: 'unavailable', parameters: [] }, offer: { current_price: 15999, currency: 'INR', is_stale: false, is_available: true }, community: { total_reviews_analyzed: 0, sentiment_distribution: {}, key_pros: [], key_cons: [] } },
+            ],
+          }),
+        };
+      }
+      if (url.endsWith('/api/v1/comparisons/sess-other-user/matrix')) {
+        return { ok: false, status: 403, statusText: 'Forbidden', json: async () => ({ detail: 'Forbidden' }) };
+      }
+      return { ok: false, status: 500, statusText: 'Unexpected', json: async () => ({}) };
+    });
+    globalThis.fetch = mockFetch;
+
+    const reused = await client.compare(['v-1', 'v-2']);
+    expect(reused.session_id).toBe('sess-active-match');
+    expect(mockFetch).not.toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/comparisons',
+      expect.objectContaining({ method: 'POST' }),
+    );
+
+    await expect(client.compare(['v-1', 'v-2'], 'sess-other-user')).rejects.toMatchObject({
+      code: 'forbidden',
+    });
+  });
 });

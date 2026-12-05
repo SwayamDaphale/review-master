@@ -10,63 +10,61 @@
   <div class="header">
     <div class="logo-area">
       <div class="badge-tag">Review Master v1.0</div>
-      <h1>Smartphone Extractor</h1>
+      <h1>Product Extractor</h1>
     </div>
     <div id="statusIndicator" class="status-indicator status-idle">Ready</div>
   </div>
 
   <div class="notice-box">
-    <strong>User-Initiated Mode:</strong> Extraction reads only page-visible specs on Amazon India. No background crawling, cookies, or account data accessed.
+    <strong>User-Initiated Mode:</strong> Captures only page-visible specs on Amazon India into a private temporary snapshot.
   </div>
 
   <div class="actions">
-    <button id="extractBtn" class="primary-btn">Extract Smartphone Data</button>
+    <button id="extractBtn" class="primary-btn">Extract Product Data</button>
     <button id="submitBtn" class="primary-btn hidden" disabled>Submit to Review Master</button>
     <button id="compareBtn" class="primary-btn hidden" disabled>Add to Compare</button>
-    <button id="openWebBtn" class="primary-btn hidden" disabled>Open in Review Master Web</button>
-    <button id="downloadBtn" class="secondary-btn" disabled>Download Validated JSON</button>
+    <button id="openWebBtn" class="secondary-btn hidden" disabled>Open in Review Master Web</button>
+    <button id="clearStateBtn" class="secondary-btn hidden">Start over</button>
   </div>
 
-  <!-- Messages & Warnings -->
+  <!-- Actionable Messages & Warnings -->
   <div id="messageContainer" class="message-container hidden"></div>
+  <div id="inlineWarnings" class="warnings-list hidden" style="margin-bottom: 8px;"></div>
 
-  <!-- Submission & Resolution Status -->
+  <!-- Submission & Processing Status -->
   <div id="submitStatusContainer" class="summary-card hidden">
     <div class="summary-row">
-      <span class="label">Ingestion Job Status:</span>
+      <span class="label">Status:</span>
       <span id="submitStatusText" class="value strong">-</span>
     </div>
-    <div class="summary-row">
-      <span class="label">Ingestion Job ID:</span>
+    <div class="summary-row" style="display:none;">
+      <span class="label">Job ID:</span>
       <span id="jobIdText" class="value highlight">-</span>
     </div>
     <div class="summary-row">
-      <span class="label">Identity Match Status:</span>
+      <span class="label">Capture:</span>
       <span id="identityMatchText" class="value strong">-</span>
     </div>
     <div id="resolvedVariantRow" class="summary-row hidden">
-      <span class="label">Resolved Variant ID:</span>
+      <span class="label">Capture ID:</span>
       <span id="resolvedVariantText" class="value highlight">-</span>
     </div>
   </div>
 
-  <!-- Compare Session Selector -->
-  <div id="compareContainer" class="summary-card hidden">
-    <div class="summary-row">
-      <span class="label">Target Session:</span>
-      <select id="compareSessionSelect" style="flex: 1; padding: 4px; font-size: 11px; border-radius: 4px; background: #1e293b; color: #fff; border: 1px solid #475569;">
-        <option value="new">+ Create New Active Session</option>
-      </select>
+  <!-- Multi-Tab Comparison Shortlist -->
+  <div id="shortlistContainer" class="summary-card hidden">
+    <div class="summary-row" style="margin-bottom: 6px;">
+      <span class="label">Comparison Shortlist (<span id="shortlistCount">0</span>/3):</span>
+      <button id="clearShortlistBtn" class="secondary-btn" style="padding: 2px 6px; font-size: 10px;">Clear</button>
     </div>
-    <div style="margin-top: 8px;">
-      <button id="confirmCompareBtn" class="primary-btn" style="width: 100%;">Confirm Add to Compare</button>
-    </div>
+    <div id="shortlistItems" style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px;"></div>
+    <button id="openCompareWebBtn" class="primary-btn" style="width: 100%;" disabled>Compare on Website (Pick 2+)</button>
   </div>
 
   <!-- Results Preview -->
   <div id="resultsContainer" class="results-container hidden">
     <div class="section-title">
-      <h3>Extraction Summary</h3>
+      <h3>Product Summary</h3>
       <span id="validationBadge" class="badge">valid</span>
     </div>
 
@@ -77,6 +75,10 @@
       </div>
       <div class="summary-grid">
         <div class="grid-item">
+          <span class="label">Category:</span>
+          <span id="categoryVal" class="val highlight">Pending</span>
+        </div>
+        <div class="grid-item">
           <span class="label">Brand:</span>
           <span id="brandVal" class="val">-</span>
         </div>
@@ -85,7 +87,7 @@
           <span id="modelVal" class="val">-</span>
         </div>
         <div class="grid-item">
-          <span class="label">Config:</span>
+          <span class="label">Variant:</span>
           <span id="configVal" class="val">-</span>
         </div>
         <div class="grid-item">
@@ -93,44 +95,29 @@
           <span id="priceVal" class="val highlight">-</span>
         </div>
         <div class="grid-item">
-          <span class="label">Battery:</span>
-          <span id="batteryVal" class="val">-</span>
+          <span class="label">Rating:</span>
+          <span id="ratingVal" class="val">-</span>
         </div>
         <div class="grid-item">
-          <span class="label">Display:</span>
-          <span id="displayVal" class="val">-</span>
+          <span class="label">Availability:</span>
+          <span id="availVal" class="val">-</span>
         </div>
         <div class="grid-item">
-          <span class="label">5G Support:</span>
-          <span id="networkVal" class="val">-</span>
+          <span class="label">Specs Captured:</span>
+          <span id="specsCountVal" class="val">-</span>
         </div>
-        <div class="grid-item">
-          <span class="label">Processor:</span>
-          <span id="processorVal" class="val">-</span>
-        </div>
-        <div class="grid-item">
+        <div class="grid-item" style="display:none;">
           <span class="label">Identity:</span>
           <span id="identityVal" class="val">-</span>
         </div>
       </div>
     </div>
 
-    <div class="preview-tabs">
-      <button class="tab-btn active" data-tab="normalizedTab">Normalized</button>
-      <button class="tab-btn" data-tab="rawTab">Raw Text</button>
-      <button class="tab-btn" data-tab="warningsTab">Warnings (<span id="warningCount">0</span>)</button>
+    <div class="section-title" style="margin-top: 8px;">
+      <h3>Specifications</h3>
     </div>
-
-    <div id="normalizedTab" class="tab-content active">
-      <pre id="normalizedJson" class="code-block"></pre>
-    </div>
-
-    <div id="rawTab" class="tab-content">
-      <pre id="rawJson" class="code-block"></pre>
-    </div>
-
-    <div id="warningsTab" class="tab-content">
-      <div id="warningsList" class="warnings-list"></div>
+    <div id="specsTab" class="tab-content active">
+      <div id="dynamicSpecsList" class="warnings-list" style="max-height: 220px; overflow-y: auto;"></div>
     </div>
   </div>
 

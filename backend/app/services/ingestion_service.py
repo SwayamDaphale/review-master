@@ -9,20 +9,31 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.contracts.extraction.canonical import CanonicalInternalExtraction
+from app.contracts.extraction.canonical import (
+    CanonicalExtractedAttribute,
+    CanonicalInternalExtraction,
+)
 from app.contracts.extraction.registry import contract_registry
+from app.core.units import UnitNormalizer
+from app.models.category import Category
 from app.models.extraction import ExtractionRecord, IngestionJob
+from app.models.identity_mapping import ExternalIdentityMapping
 from app.models.listing import MarketplaceListing
 from app.models.marketplace import Marketplace
 from app.models.offer import PriceRecord, SellerOffer
+from app.models.product import Product
+from app.models.variant import Variant, compute_config_hash
+from app.repositories.attribute_repository import AttributeRepository
+from app.schemas.classification import ListingClassificationRequest, RawSpecPair
 from app.schemas.contract_validator import assert_valid_contract_payload
 from app.schemas.extraction import SmartphoneExtractionPayload
 from app.services.evidence_service import EvidenceService
 from app.services.evidence_storage import EvidenceStorageService
 from app.services.identity_resolver import IdentityResolver, ResolutionResult
+from app.services.llm_classification import ListingClassificationService
 from app.services.marketplace_registry import MarketplaceRegistry
 
 logger = logging.getLogger("review_master.ingestion_service")
@@ -491,12 +502,106 @@ class IngestionService:
             self.db.add(marketplace)
             self.db.flush()
 
+        # 3b. LLM-Assisted Category Classification & Attribute Normalization
+        classification_status = "skipped"
+        classification_review_id: str | None = None
+        classification_proposed_category: str | None = None
+        classification_error: str | None = None
+
+        spec_pairs: list[RawSpecPair] = []
+        desc_text: str | None = None
+        for sp in canonical.raw_specifications:
+            lbl = str(sp.get("label") or "").strip()
+            val = str(sp.get("value") or "").strip()
+            if lbl and val:
+                spec_pairs.append(RawSpecPair(label=lbl[:256], value=val[:2000]))
+                if sp.get("section") == "product_description" or lbl.lower() == "product description":
+                    desc_text = val[:4000]
+
+        cls_req = ListingClassificationRequest(
+            title=(canonical.raw_title or canonical.page_title or "Unknown Product")[:1000],
+            asin=canonical.asin,
+            marketplace=canonical.marketplace,
+            selected_variant=canonical.raw_variant[:512] if canonical.raw_variant else None,
+            specifications=spec_pairs,
+            description=desc_text,
+            price_amount=float(canonical.price_amount) if canonical.price_amount is not None else None,
+            currency=canonical.currency,
+            availability=canonical.availability,
+            rating=float(canonical.rating) if canonical.rating is not None else None,
+            review_count=canonical.review_count,
+            category_hint=None if canonical.product_category in ("pending", "unknown", "") else canonical.product_category,
+        )
+
+        cls_service = ListingClassificationService(self.db)
+        cls_res = cls_service.classify_listing(
+            cls_req,
+            record_id=canonical.ingestion_record_id,
+            queue_commit=False,
+        )
+        classification_status = cls_res.status
+        classification_proposed_category = cls_res.proposed_category_key
+        classification_error = cls_res.error_detail
+        if cls_res.review_queue_id:
+            classification_review_id = str(cls_res.review_queue_id)
+
+        if cls_res.status == "classified" and cls_res.proposed_category_key:
+            canonical.product_category = cls_res.proposed_category_key
+            existing_keys = {a.attribute_key for a in canonical.extracted_attributes}
+            for prop in cls_res.normalized_attributes:
+                if prop.attribute_key in existing_keys:
+                    continue
+                val_type = (
+                    "boolean"
+                    if isinstance(prop.value, bool)
+                    else "numeric"
+                    if isinstance(prop.value, (int, float))
+                    else "string"
+                )
+                canonical.extracted_attributes.append(
+                    CanonicalExtractedAttribute(
+                        attribute_key=prop.attribute_key,
+                        value_type=val_type,
+                        value=prop.value,
+                        original_value=prop.source_value,
+                        original_unit=prop.unit,
+                        normalized_value=prop.value,
+                        normalized_unit=prop.unit,
+                        confidence=Decimal(str(prop.confidence)),
+                        source_reference=f"llm_classification:{prop.source_label}",
+                    )
+                )
+                existing_keys.add(prop.attribute_key)
+
         # 4. Canonical Identity & Variant Resolution
         resolution = self.resolver.resolve_canonical(
             marketplace_id=marketplace.id,
             asin=canonical.asin,
             canonical=canonical,
         )
+
+        # 4b. Auto-materialize canonical Product & Variant for known/classified categories
+        # when extraction has brand + model (never bypasses review for needs_review/pending categories).
+        can_materialize = (
+            resolution.variant_id is None
+            and cls_res.status != "needs_review"
+            and canonical.product_category not in ("pending", "unknown", "")
+            and canonical.normalized_brand
+            and canonical.normalized_model_name
+        )
+        if can_materialize:
+            resolution = self._materialize_extracted_product(
+                marketplace_id=marketplace.id,
+                canonical=canonical,
+            )
+
+        # 4c. Persist dynamic attributes onto both matched existing variants and newly materialized variants
+        if resolution.variant_id is not None and canonical.product_category not in ("pending", "unknown", ""):
+            self._persist_dynamic_variant_attributes(
+                variant_id=resolution.variant_id,
+                category_key=canonical.product_category,
+                canonical=canonical,
+            )
 
         # 5. Marketplace Listing Upsert
         external_id = canonical.asin or canonical.ingestion_record_id
@@ -616,6 +721,13 @@ class IngestionService:
             "listing_id": str(listing.id),
             "product_id": str(resolution.product_id) if resolution.product_id else None,
             "variant_id": str(resolution.variant_id) if resolution.variant_id else None,
+            "product_name": resolution.product_name,
+            "variant_label": resolution.variant_label,
+            "category_key": canonical.product_category,
+            "classification_status": classification_status,
+            "proposed_category_key": classification_proposed_category,
+            "review_queue_id": classification_review_id,
+            "classification_error": classification_error,
             "match_state": resolution.match_state,
             "evidence_count": len(evidence_items),
             "status": "completed",
@@ -636,10 +748,11 @@ class IngestionService:
             logger.debug("Redis status cache sync notice: %s", e)
 
         logger.info(
-            "Completed ingestion job %s (listing=%s, match_state=%s, evidence=%d)",
+            "Completed ingestion job %s (listing=%s, match_state=%s, classification=%s, evidence=%d)",
             job.id,
             listing.id,
             resolution.match_state,
+            classification_status,
             len(evidence_items),
         )
         return {
@@ -647,6 +760,232 @@ class IngestionService:
             "status": "completed",
             "listing_id": str(listing.id),
             "match_state": resolution.match_state,
+            "category_key": canonical.product_category,
+            "classification_status": classification_status,
+            "review_queue_id": classification_review_id,
             "evidence_count": len(evidence_items),
         }
+
+    def _persist_dynamic_variant_attributes(
+        self,
+        *,
+        variant_id: uuid.UUID,
+        category_key: str,
+        canonical: CanonicalInternalExtraction,
+    ) -> None:
+        """Persist validated attributes into variant_attribute_values for existing or new variants."""
+        from app.models.attribute import VariantAttributeValue
+
+        category = self.db.execute(
+            select(Category).where(Category.key == category_key)
+        ).scalar_one_or_none()
+        if not category:
+            return
+
+        for attr in canonical.extracted_attributes:
+            attr_def = AttributeRepository.get_definition_by_key(
+                self.db, attr.attribute_key, category_id=category.id
+            )
+            if not attr_def:
+                continue
+
+            existing_vav = self.db.execute(
+                select(VariantAttributeValue).where(
+                    VariantAttributeValue.variant_id == variant_id,
+                    VariantAttributeValue.attribute_id == attr_def.id,
+                )
+            ).scalar_one_or_none()
+
+            raw_val = attr.original_value or (str(attr.value) if attr.value is not None else None)
+            orig_unit = attr.original_unit
+            canon_unit = attr_def.canonical_unit or attr.normalized_unit or orig_unit
+            conf = attr.confidence if attr.confidence is not None else Decimal("0.9")
+
+            # Respect verified data: do not silently overwrite verified values with conflicting data
+            if existing_vav and existing_vav.validation_status == "verified":
+                continue
+
+            if attr_def.data_type == "numeric":
+                try:
+                    num_val = Decimal(str(attr.normalized_value if attr.normalized_value is not None else attr.value))
+                except Exception:
+                    continue
+                AttributeRepository.set_variant_value(
+                    self.db,
+                    variant_id=variant_id,
+                    attribute_id=attr_def.id,
+                    value_numeric=num_val,
+                    raw_value=raw_val,
+                    original_unit=orig_unit,
+                    canonical_unit=canon_unit,
+                    confidence=conf,
+                )
+            elif attr_def.data_type == "boolean":
+                AttributeRepository.set_variant_value(
+                    self.db,
+                    variant_id=variant_id,
+                    attribute_id=attr_def.id,
+                    value_boolean=bool(attr.value),
+                    raw_value=raw_val,
+                    confidence=conf,
+                )
+            else:
+                AttributeRepository.set_variant_value(
+                    self.db,
+                    variant_id=variant_id,
+                    attribute_id=attr_def.id,
+                    value_text=str(attr.value),
+                    raw_value=raw_val,
+                    original_unit=orig_unit,
+                    canonical_unit=canon_unit,
+                    confidence=conf,
+                )
+
+    def _materialize_extracted_product(
+        self,
+        marketplace_id: uuid.UUID,
+        canonical: CanonicalInternalExtraction,
+    ) -> ResolutionResult:
+        """Create or link a canonical Product, Variant, Attributes, and ASIN mapping from verified extraction facts."""
+        brand = (canonical.normalized_brand or "").strip()
+        model_name = (canonical.normalized_model_name or "").strip()
+        cat_key = (canonical.product_category or "smartphone").strip().lower()
+
+        category = self.db.execute(
+            select(Category).where(Category.key == cat_key)
+        ).scalar_one_or_none()
+        if not category:
+            category = Category(
+                key=cat_key,
+                name=cat_key.replace("_", " ").title(),
+                schema_version="1.0.0",
+                status="active",
+            )
+            self.db.add(category)
+            self.db.flush()
+
+        full_name = model_name if model_name.lower().startswith(brand.lower()) else f"{brand} {model_name}"
+
+        product = self.db.execute(
+            select(Product).where(
+                Product.category_id == category.id,
+                func.lower(Product.name) == full_name.lower(),
+            )
+        ).scalar_one_or_none()
+        if not product:
+            product = Product(
+                category_id=category.id,
+                name=full_name[:255],
+                manufacturer=brand[:255],
+                mpn=canonical.normalized_model_number,
+                status="active",
+            )
+            self.db.add(product)
+            self.db.flush()
+
+        # Build dynamic variant configuration so distinct capacities/sizes/refresh rates stay distinct
+        config: dict[str, Any] = {}
+        label_parts: list[str] = []
+        attr_by_key = {a.attribute_key: a for a in canonical.extracted_attributes}
+        variant_defining_keys = ("ram", "storage", "capacity_tb", "capacity_gb", "display_size", "refresh_rate", "interface")
+        for key in variant_defining_keys:
+            attr = attr_by_key.get(key)
+            val = attr.value if attr is not None else None
+            if val is None:
+                continue
+            unit_raw = (attr.normalized_unit or attr.original_unit or "").strip()
+            unit_upper = unit_raw.upper()
+            if key == "ram":
+                num_gb = float(val)
+                if unit_upper:
+                    conv = UnitNormalizer.normalize(value=Decimal(str(val)), unit=unit_upper, target_canonical_unit="GB")
+                    if conv.is_valid and conv.canonical_value is not None:
+                        num_gb = float(conv.canonical_value)
+                num_cfg = int(num_gb) if num_gb.is_integer() else num_gb
+                config["ram_gb"] = num_cfg
+                if unit_upper in ("MB", "TB"):
+                    orig_num = int(float(val)) if float(val).is_integer() else float(val)
+                    label_parts.append(f"{orig_num}{unit_upper} RAM")
+                else:
+                    label_parts.append(f"{num_cfg}GB RAM")
+            elif key in ("storage", "capacity_tb", "capacity_gb"):
+                eff_unit = unit_upper or ("TB" if key == "capacity_tb" else "GB")
+                num_gb = float(val)
+                conv = UnitNormalizer.normalize(value=Decimal(str(val)), unit=eff_unit, target_canonical_unit="GB")
+                if conv.is_valid and conv.canonical_value is not None:
+                    num_gb = float(conv.canonical_value)
+                num_cfg = int(num_gb) if num_gb.is_integer() else num_gb
+                config["storage_gb"] = num_cfg
+                if eff_unit == "TB" or (num_gb >= 1000 and num_gb % 1000 == 0):
+                    tb_val = float(val) if eff_unit == "TB" else (num_gb / 1000.0)
+                    tb_num = int(tb_val) if tb_val.is_integer() else tb_val
+                    label_parts.append(f"{tb_num}TB")
+                else:
+                    label_parts.append(f"{num_cfg}GB")
+            else:
+                config[key] = val
+                label_parts.append(str(val))
+
+        if not config and canonical.raw_variant:
+            config["variant"] = canonical.raw_variant
+            label_parts.append(canonical.raw_variant)
+
+        config_hash = compute_config_hash(config)
+        sku_label = f"{product.name} ({', '.join(label_parts)})" if label_parts else product.name
+
+        variant = self.db.execute(
+            select(Variant).where(
+                Variant.product_id == product.id,
+                Variant.config_hash == config_hash,
+            )
+        ).scalar_one_or_none()
+        if not variant:
+            variant = Variant(
+                product_id=product.id,
+                configuration=config,
+                config_hash=config_hash,
+                sku_label=sku_label[:255],
+            )
+            self.db.add(variant)
+            self.db.flush()
+
+        # Upsert ExternalIdentityMapping so Stage 1 ASIN lookup resolves immediately
+        if canonical.asin:
+            ext_map = self.db.execute(
+                select(ExternalIdentityMapping).where(
+                    ExternalIdentityMapping.marketplace_id == marketplace_id,
+                    ExternalIdentityMapping.external_id_type == "asin",
+                    ExternalIdentityMapping.external_id_value == canonical.asin,
+                )
+            ).scalar_one_or_none()
+            if ext_map:
+                ext_map.product_id = product.id
+                ext_map.variant_id = variant.id
+                ext_map.mapping_status = "active"
+                ext_map.verification_status = "verified"
+                ext_map.confidence_score = 0.95
+            else:
+                ext_map = ExternalIdentityMapping(
+                    marketplace_id=marketplace_id,
+                    external_id_type="asin",
+                    external_id_value=canonical.asin,
+                    product_id=product.id,
+                    variant_id=variant.id,
+                    mapping_status="active",
+                    verification_status="verified",
+                    confidence_score=0.95,
+                    provenance={"source": "auto_materialized_from_extraction"},
+                )
+                self.db.add(ext_map)
+            self.db.flush()
+
+        return ResolutionResult(
+            match_state="confirmed",
+            confidence=0.95,
+            product_id=product.id,
+            variant_id=variant.id,
+            product_name=product.name,
+            variant_label=variant.sku_label,
+            reasons=[f"Materialized canonical product '{product.name}' and variant from extracted listing."],
+        )
 

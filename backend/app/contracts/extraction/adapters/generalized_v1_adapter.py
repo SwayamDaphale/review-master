@@ -85,7 +85,11 @@ class GeneralizedExtractionAdapter(ExtractionContractAdapter):
         ]
 
         raw_specs = [
-            {"label": item.label, "value": item.value}
+            {
+                **({"section": item.section} if item.section is not None else {}),
+                "label": item.label,
+                "value": item.value,
+            }
             for item in parsed.raw_evidence.specifications
         ]
 

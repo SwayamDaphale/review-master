@@ -179,6 +179,20 @@ def get_current_user(
     )
 
 
+def get_optional_user(
+    authorization: Annotated[str | None, Header()] = None,
+    x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
+    db: Annotated[Session, Depends(get_db)] = None,  # type: ignore[assignment]
+) -> AuthenticatedUser | None:
+    """Dependency resolving client credentials if provided, or None if anonymous."""
+    if not authorization and not x_api_key:
+        return None
+    try:
+        return get_current_user(authorization=authorization, x_api_key=x_api_key, db=db)
+    except HTTPException:
+        return None
+
+
 def require_authenticated_user(
     current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
 ) -> AuthenticatedUser:

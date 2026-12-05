@@ -173,3 +173,12 @@ class EvidenceStorageService:
             return False
         except Exception:  # noqa: BLE001
             return False
+
+    def delete_object(self, object_key: str) -> bool:
+        """Delete a temporary object from S3 storage. Returns True if deleted or absent."""
+        try:
+            self.client.delete_object(Bucket=self.bucket_name, Key=object_key)
+            return True
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Failed to delete temporary object %s from S3: %s", object_key, e)
+            return False

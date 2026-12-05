@@ -4,9 +4,12 @@ from fastapi import APIRouter
 
 from app.api.v1.admin import router as admin_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.captures import router as captures_router
 from app.api.v1.catalog import router as catalog_router
+from app.api.v1.chat import router as chat_router
 from app.api.v1.comparisons import router as comparisons_router
 from app.api.v1.corrections import router as corrections_router
+from app.api.v1.discovery import router as discovery_router
 from app.api.v1.evaluations import router as evaluations_router
 from app.api.v1.evidence import router as evidence_router
 from app.api.v1.extractions import router as extractions_router
@@ -34,3 +37,6 @@ api_v1_router.include_router(identity_router)
 api_v1_router.include_router(evidence_router)
 api_v1_router.include_router(evaluations_router)
 api_v1_router.include_router(recommendations_router)
+api_v1_router.include_router(discovery_router)
+api_v1_router.include_router(chat_router)
+api_v1_router.include_router(captures_router)

@@ -457,6 +457,15 @@ function extractAmazonSmartphoneData() {
       }
     });
 
+    // 4. Visible product description (#productDescription) — sanitized, bounded, no account/checkout data
+    const descEl = document.querySelector('#productDescription p, #productDescription');
+    if (descEl) {
+      const descText = cleanText(descEl.textContent);
+      if (descText && descText.length > 0) {
+        addSpec('Product Description', descText.slice(0, 1200));
+      }
+    }
+
     function findSpecValue(regexes) {
       for (const regex of regexes) {
         for (const s of specs) {
@@ -843,12 +852,347 @@ function extractAmazonSmartphoneData() {
   }
 }
 
+/**
+ * Generalized, category-independent Amazon India product extractor.
+ * Emits Generalized Extraction V1 contract with section-preserved specifications
+ * and category='pending' for backend LLM classification.
+ */
+function extractAmazonProductData() {
+  try {
+    if (!window.location.hostname.endsWith('amazon.in')) {
+      return {
+        error: 'UNSUPPORTED_PAGE',
+        message: 'This extension only operates on Amazon India (amazon.in) product pages.'
+      };
+    }
+
+    // Safely expand collapsed product-specification sections (never touch buy/cart/variant controls)
+    try {
+      const safeExpanderSelectors = [
+        '#productOverview_feature_div .a-expander-collapsed-bottom a',
+        '#productOverview_feature_div [data-action="a-expander-toggle"]',
+        '#productDetails_seeMore_feature_div a',
+        '#poExpander.a-expander-collapsed [data-action="a-expander-toggle"]',
+        '#featurebullets_feature_div .a-expander-collapsed-bottom a'
+      ];
+      for (const sel of safeExpanderSelectors) {
+        const el = document.querySelector(sel);
+        if (el && typeof el.click === 'function') {
+          const form = el.closest('form');
+          if (!form || (!form.id.includes('buy') && !form.id.includes('cart'))) {
+            el.click();
+          }
+        }
+      }
+    } catch {
+      // Safe to proceed
+    }
+
+    function cleanText(str) {
+      if (typeof str !== 'string') return null;
+      const cleaned = str.replace(/[\s\u00a0\u200b]+/g, ' ').trim();
+      return cleaned.length > 0 ? cleaned : null;
+    }
+
+    function extractAsinFromUrl(url) {
+      if (!url) return null;
+      const match = url.match(/(?:\/dp\/|\/gp\/product\/|\/ASIN\/)([A-Z0-9]{10})/i);
+      return match ? match[1].toUpperCase() : null;
+    }
+
+    function normalizePrice(priceText) {
+      if (!priceText) return { amount: null, currency: null };
+      const cleaned = priceText.replace(/,/g, '').trim();
+      const match = cleaned.match(/(?:₹|Rs\.?|INR)?\s*([0-9]+(?:\.[0-9]+)?)/i);
+      if (!match) return { amount: null, currency: null };
+      const amount = parseFloat(match[1]);
+      return isNaN(amount) || amount < 0 ? { amount: null, currency: null } : { amount, currency: 'INR' };
+    }
+
+    function normalizeRating(ratingText) {
+      if (!ratingText) return null;
+      const match = ratingText.match(/([0-9](?:\.[0-9]+)?)\s*(?:out of 5|\/5|\s*stars)?/i);
+      if (!match) return null;
+      const val = parseFloat(match[1]);
+      return isNaN(val) || val < 0 || val > 5 ? null : val;
+    }
+
+    function normalizeReviewCount(reviewCountText) {
+      if (!reviewCountText) return null;
+      const digitsOnly = reviewCountText.replace(/,/g, '');
+      const match = digitsOnly.match(/([0-9]+)/);
+      if (!match) return null;
+      const val = parseInt(match[1], 10);
+      return !isNaN(val) && val >= 0 ? val : null;
+    }
+
+    function normalizeAvailability(availText) {
+      if (!availText) return 'unknown';
+      const t = availText.toLowerCase();
+      if (t.includes('in stock') || t.includes('available') || t.includes('usually dispatched')) {
+        return 'in_stock';
+      }
+      if (t.includes('currently unavailable') || t.includes('out of stock')) {
+        return 'out_of_stock';
+      }
+      return 'unknown';
+    }
+
+    function isExcludedRelatedElement(el) {
+      if (!el || typeof el.closest !== 'function') return false;
+      return Boolean(
+        el.closest('#HLCXComparisonTable, table.comparison_table, #comparison_table, [id^="sp_detail"], [id*="similarities"], #sims-consolidated-2_feature_div')
+      );
+    }
+
+    const specs = [];
+    const seen = new Set();
+    function addSpec(section, label, value) {
+      const cleanSection = cleanText(section) || 'general';
+      const cleanLabel = cleanText(label)?.replace(/[:\s]+$/, '').trim();
+      const cleanVal = cleanText(value);
+      if (!cleanLabel || !cleanVal) return;
+      if (/^(customer reviews|best sellers rank|date first available|asin)$/i.test(cleanLabel)) return;
+      const dedupeKey = `${cleanSection}::${cleanLabel.toLowerCase()}::${cleanVal.toLowerCase()}`;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
+      specs.push({ section: cleanSection, label: cleanLabel, value: cleanVal });
+    }
+
+    // 1. Product Overview section
+    document.querySelectorAll('#productOverview_feature_div tr, table.a-normal.a-spacing-micro tr').forEach((row) => {
+      if (isExcludedRelatedElement(row)) return;
+      const labelEl = row.querySelector('td:first-child span, th');
+      const valEl = row.querySelector('td:last-child span, td.a-span9 span');
+      if (labelEl && valEl) addSpec('product_overview', labelEl.textContent, valEl.textContent);
+    });
+    document.querySelectorAll('#productOverview_feature_div .a-row, #poExpander .a-row').forEach((row) => {
+      if (isExcludedRelatedElement(row)) return;
+      const labelEl = row.querySelector('.a-column:first-child span, div[class*="a-span3"] span, .po-label');
+      const valEl = row.querySelector('.a-column:last-child span, div[class*="a-span9"] span, .po-value, .po-break-word');
+      if (labelEl && valEl) addSpec('product_overview', labelEl.textContent, valEl.textContent);
+    });
+
+    // 2. Technical Details & Product Details sections (excluding comparison/related-product tables)
+    const techRows = document.querySelectorAll([
+      '#prodDetails table tr',
+      '#technicalSpecifications_section_1 tr',
+      '#technicalSpecifications_section_2 tr',
+      '#productDetails_techSpec_section_1 tr',
+      '#productDetails_techSpec_section_2 tr',
+      '#productDetails_detailBullets_sections1 tr',
+      '#productDetails_detailBullets_sections2 tr',
+      '#productDetails_feature_div table tr',
+      'table.prodDetTable tr',
+      'table.a-keyvalue tr',
+      '#detailBullets_feature_div li',
+      '#detailBulletsWrapper_feature_div li',
+      'ul.detail-bullet-list li'
+    ].join(', '));
+
+    techRows.forEach((row) => {
+      if (isExcludedRelatedElement(row)) return;
+      if (row.tagName && row.tagName.toLowerCase() === 'li') {
+        const labelEl = row.querySelector('.a-text-bold');
+        if (labelEl) {
+          const parts = (row.textContent || '').split(/:\s*/);
+          if (parts.length >= 2) addSpec('product_details', parts[0], parts.slice(1).join(': '));
+        }
+      } else {
+        const th = row.querySelector('th');
+        const td = row.querySelector('td');
+        if (th && td) addSpec('technical_details', th.textContent, td.textContent);
+      }
+    });
+
+    // 3. Feature Bullets ("About this item")
+    let bulletIdx = 0;
+    document.querySelectorAll('#feature-bullets ul li, #featurebullets_feature_div ul li').forEach((li) => {
+      if (isExcludedRelatedElement(li)) return;
+      const text = cleanText(li.textContent);
+      if (!text) return;
+      const colonMatch = text.match(/^([A-Za-z0-9\s\&\/\-]+)\s*[:\-]\s*(.+)$/);
+      if (colonMatch && colonMatch[1].trim().length <= 45) {
+        addSpec('feature_bullets', colonMatch[1].trim(), colonMatch[2].trim());
+      } else {
+        bulletIdx++;
+        addSpec('feature_bullets', `Feature ${bulletIdx}`, text);
+      }
+    });
+
+    // 4. Visible Product Description
+    const descEl = document.querySelector('#productDescription p, #productDescription');
+    const descriptionText = descEl ? cleanText(descEl.textContent)?.slice(0, 1500) || null : null;
+    if (descriptionText) {
+      addSpec('product_description', 'Product Description', descriptionText);
+    }
+
+    // 5. Core identity, commercial, and selected-variant fields
+    const title = cleanText(
+      document.querySelector('#productTitle')?.textContent ||
+      document.querySelector('meta[property="og:title"]')?.getAttribute('content')
+    );
+
+    let brandText = cleanText(
+      document.querySelector('#bylineInfo')?.textContent ||
+      document.querySelector('a#bylineInfo')?.textContent ||
+      document.querySelector('#brand')?.textContent
+    );
+    if (brandText) {
+      brandText = brandText.replace(/^(?:Visit the\s+|Brand:\s*)/i, '').replace(/\s+Store$/i, '').trim();
+    }
+
+    const findSpecVal = (regexes) => {
+      for (const rx of regexes) {
+        for (const s of specs) {
+          if (rx.test(s.label)) return s.value;
+        }
+      }
+      return null;
+    };
+
+    const brandHint = brandText || findSpecVal([/^brand$/i, /^manufacturer$/i]);
+    const modelHint = findSpecVal([/^model\s*name$/i, /^item\s*model\s*name$/i, /^model$/i, /^series$/i, /^item\s*model\s*number$/i, /^model\s*number$/i]);
+
+    const selectedVariantParts = [];
+    [
+      ['Size', '#variation_size_name .selection, #inline-twister-expanded-dimension-text-size_name'],
+      ['Style', '#variation_style_name .selection, #inline-twister-expanded-dimension-text-style_name'],
+      ['Configuration', '#variation_configuration_name .selection'],
+      ['Color', '#variation_color_name .selection, #inline-twister-expanded-dimension-text-color_name'],
+      ['Pattern', '#variation_pattern_name .selection']
+    ].forEach(([dimName, sel]) => {
+      const val = cleanText(document.querySelector(sel)?.textContent);
+      if (val) {
+        selectedVariantParts.push(`${dimName}: ${val}`);
+        addSpec('selected_variant', dimName, val);
+      }
+    });
+    const variantHint = selectedVariantParts.length > 0 ? selectedVariantParts.join(', ') : null;
+
+    const priceText = cleanText(
+      document.querySelector('.a-price .a-offscreen')?.textContent ||
+      document.querySelector('.apexPriceToPay .a-offscreen')?.textContent ||
+      document.querySelector('.priceToPay .a-offscreen')?.textContent ||
+      document.querySelector('#corePrice_desktop .a-price .a-offscreen')?.textContent ||
+      document.querySelector('#corePriceDisplay_desktop_feature_div .a-price .a-offscreen')?.textContent ||
+      document.querySelector('#priceblock_ourprice')?.textContent ||
+      document.querySelector('#priceblock_dealprice')?.textContent
+    );
+
+    const ratingText = cleanText(
+      document.querySelector('#acrPopover')?.getAttribute('title') ||
+      document.querySelector('.a-icon-star-small .a-icon-alt')?.textContent ||
+      document.querySelector('.a-icon-star .a-icon-alt')?.textContent
+    );
+
+    const reviewCountText = cleanText(
+      document.querySelector('#acrCustomerReviewText')?.textContent ||
+      document.querySelector('[data-hook="total-review-count"]')?.textContent
+    );
+
+    const availabilityText = cleanText(
+      document.querySelector('#availability span')?.textContent ||
+      document.querySelector('#availability')?.textContent
+    );
+
+    const url = window.location.href;
+    const asin = extractAsinFromUrl(url);
+    const priceNorm = normalizePrice(priceText);
+    const ratingNorm = normalizeRating(ratingText);
+    const reviewCountNorm = normalizeReviewCount(reviewCountText);
+    const availNorm = normalizeAvailability(availabilityText);
+
+    const warnings = [];
+    const errors = [];
+
+    if (!title) {
+      errors.push('Missing product title: page structure may not be recognized as a product listing.');
+    }
+    if (priceNorm.amount === null) {
+      warnings.push('Price not available on page; stored as null.');
+    }
+    if (specs.length === 0) {
+      warnings.push('No specification tables or product details were found on this page.');
+    }
+    if (!brandHint) {
+      warnings.push('Brand was not explicitly identified on the page.');
+    }
+
+    let identityStatus = 'identified';
+    if (!brandHint && !modelHint) {
+      identityStatus = 'ambiguous';
+    } else if (!variantHint && specs.length === 0) {
+      identityStatus = 'probable';
+    }
+
+    const validationStatus = errors.length > 0 ? 'invalid' : (warnings.length > 0 ? 'needs_review' : 'valid');
+
+    return {
+      contract: {
+        contract_type: 'generalized_extraction',
+        schema_version: '1.0',
+        record_id: null,
+        captured_at: new Date().toISOString()
+      },
+      source: {
+        marketplace: 'amazon.in',
+        page_type: 'product_detail',
+        product_url: url,
+        extraction_method: 'browser_extension_user_initiated',
+        extension_version: '1.0.0',
+        page_title: cleanText(document.title) || null
+      },
+      product_context: {
+        category: 'pending',
+        external_id: asin,
+        brand_hint: brandHint || null,
+        model_hint: modelHint || null,
+        variant_hint: variantHint
+      },
+      raw_evidence: {
+        title: title || null,
+        raw_text: descriptionText,
+        raw_price_text: priceText || null,
+        raw_rating_text: ratingText || null,
+        raw_review_count_text: reviewCountText || null,
+        raw_availability_text: availabilityText || null,
+        specifications: specs
+      },
+      extracted_data: {
+        price_amount: priceNorm.amount,
+        currency: priceNorm.currency || 'INR',
+        rating: ratingNorm,
+        review_count: reviewCountNorm,
+        availability: availNorm,
+        attributes: []
+      },
+      validation: {
+        status: validationStatus,
+        identity_status: identityStatus,
+        warnings: warnings,
+        errors: errors,
+        diagnostics: {
+          specs_captured: specs.length,
+          sections: Array.from(new Set(specs.map((s) => s.section)))
+        }
+      }
+    };
+  } catch (err) {
+    return {
+      error: 'DOM_INSPECTION_EXCEPTION',
+      message: `Failed while inspecting page DOM: ${err && err.message ? err.message : String(err)}`
+    };
+  }
+}
+
 // Expose globally for popup and return result when injected as a file
 if (typeof window !== 'undefined') {
   window.extractAmazonSmartphoneData = extractAmazonSmartphoneData;
+  window.extractAmazonProductData = extractAmazonProductData;
 }
 
 // If executed directly on an Amazon India tab via executeScript({ files: [...] })
 (typeof window !== 'undefined' && window.location && window.location.hostname.endsWith('amazon.in'))
-  ? extractAmazonSmartphoneData()
+  ? extractAmazonProductData()
   : null;

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.auth import AuthenticatedUser, require_permissions
+from app.core.auth import AuthenticatedUser, get_optional_user, require_permissions
 from app.core.permissions import Permission
 from app.db.dependencies import get_db
 from app.models.evaluation import Evaluation, EvaluationModel, EvaluationModelVersion
@@ -69,8 +69,8 @@ def create_evaluation_model(
 def list_evaluation_models(
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[
-        AuthenticatedUser, Depends(require_permissions(Permission.EVALUATION_READ))
-    ],
+        AuthenticatedUser | None, Depends(get_optional_user)
+    ] = None,
     category_id: Annotated[uuid.UUID | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> EvaluationModelListResponse:
@@ -97,8 +97,8 @@ def get_evaluation_model(
     model_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[
-        AuthenticatedUser, Depends(require_permissions(Permission.EVALUATION_READ))
-    ],
+        AuthenticatedUser | None, Depends(get_optional_user)
+    ] = None,
 ) -> EvaluationModelResponse:
     """Retrieve evaluation model definition and its registered versions."""
     model = (
@@ -278,8 +278,8 @@ def get_latest_evaluation(
     variant_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[
-        AuthenticatedUser, Depends(require_permissions(Permission.EVALUATION_READ))
-    ],
+        AuthenticatedUser | None, Depends(get_optional_user)
+    ] = None,
 ) -> EvaluationResponse:
     """Retrieve the latest evaluation for a variant."""
     evaluation = (
@@ -317,8 +317,8 @@ def list_variant_evaluations(
     variant_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[
-        AuthenticatedUser, Depends(require_permissions(Permission.EVALUATION_READ))
-    ],
+        AuthenticatedUser | None, Depends(get_optional_user)
+    ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> EvaluationListResponse:
     """Retrieve full append-only evaluation history for a variant."""
@@ -349,8 +349,8 @@ def get_evaluation_by_id(
     evaluation_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[
-        AuthenticatedUser, Depends(require_permissions(Permission.EVALUATION_READ))
-    ],
+        AuthenticatedUser | None, Depends(get_optional_user)
+    ] = None,
 ) -> EvaluationResponse:
     """Retrieve a specific historical evaluation by its primary key."""
     evaluation = (

@@ -15,6 +15,7 @@ class GeneralizedSpecificationItem(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    section: str | None = Field(default=None, description="Source DOM section (e.g. product_overview, technical_details)")
     label: str = Field(min_length=1)
     value: str
 

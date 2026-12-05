@@ -109,6 +109,9 @@ def _clear_auth_cookies(response: Response) -> None:
 def _verify_csrf(request: Request, is_cookie_auth: bool) -> None:
     """Validate anti-CSRF token when request relies on ambient cookie authentication."""
     if is_cookie_auth:
+        origin = request.headers.get("origin", "")
+        if origin.startswith("chrome-extension://"):
+            return
         csrf_cookie = request.cookies.get("rm_csrf_token")
         csrf_header = request.headers.get("x-csrf-token")
         if (

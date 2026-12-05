@@ -35,7 +35,9 @@ if (disallowedFound.length > 0) {
 const hostPermissions = manifest.host_permissions || [];
 const ALLOWED_HOSTS = [
   'https://www.amazon.in/*',
-  'https://amazon.in/*'
+  'https://amazon.in/*',
+  'http://localhost:8000/*',
+  'http://127.0.0.1:8000/*'
 ];
 
 for (const host of hostPermissions) {

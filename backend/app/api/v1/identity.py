@@ -4,10 +4,10 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.core.auth import AuthenticatedUser, get_current_user, require_permissions
+from app.core.auth import AuthenticatedUser, get_current_user, get_optional_user, require_permissions
 from app.core.permissions import Permission
 from app.db.base import utc_now
 from app.db.dependencies import get_db
@@ -42,12 +42,15 @@ router = APIRouter(prefix="/identity", tags=["Identity Resolution"])
 def resolve_identity(
     payload: IdentityResolveRequest,
     db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    current_user: Annotated[AuthenticatedUser | None, Depends(get_optional_user)] = None,
 ) -> IdentityResolveResponse:
     """Resolve canonical product and variant from listing signals."""
+    mkt_key = payload.marketplace_code.replace("_", ".") if payload.marketplace_code else "amazon.in"
     mp = db.execute(
-        select(Marketplace).where(Marketplace.key == payload.marketplace_code)
-    ).scalar_one_or_none()
+        select(Marketplace).where(
+            or_(Marketplace.key == payload.marketplace_code, Marketplace.key == mkt_key)
+        )
+    ).scalars().first()
     if not mp:
         mp = Marketplace(
             key=payload.marketplace_code,

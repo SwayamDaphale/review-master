@@ -127,11 +127,11 @@ class Settings(BaseSettings):
     NVIDIA_API_KEY: str | None = Field(default=None, description="NVIDIA NIM API key")
 
     GROQ_MODEL: str = Field(
-        default="llama-3.3-70b-versatile",
+        default="qwen/qwen3.8-27b",
         description="Default Groq LLM model identifier",
     )
     NVIDIA_MODEL: str = Field(
-        default="meta/llama-3.3-70b-instruct",
+        default="nvidia/nemotron-3.5-lightning-30b-a3b",
         description="Default NVIDIA NIM LLM model identifier",
     )
     LLM_PRIMARY_PROVIDER: str = Field(
@@ -149,6 +149,32 @@ class Settings(BaseSettings):
     LLM_MAX_RETRIES: int = Field(
         default=2,
         description="Maximum retry attempts for transient provider failures",
+    )
+
+    # External Product Search / Discovery (Phase 2)
+    SEARCH_PROVIDER: str = Field(
+        default="serpapi",
+        description="External product search provider: 'serpapi'",
+    )
+    SEARCH_API_KEY: str | None = Field(
+        default=None,
+        description="API key for external product search provider",
+    )
+    SEARCH_TIMEOUT_SECONDS: float = Field(
+        default=15.0,
+        description="Timeout per external search request in seconds",
+    )
+    DISCOVERY_MAX_CANDIDATES: int = Field(
+        default=10,
+        description="Maximum candidates fetched per external discovery search",
+    )
+    DISCOVERY_PRICE_MAX_AGE_DAYS: float = Field(
+        default=7.0,
+        description="Maximum age in days for a price observation to be treated as fresh",
+    )
+    CAPTURE_RETENTION_DAYS: int = Field(
+        default=14,
+        description="Retention period in days for temporary shopper product captures",
     )
 
     # Pydantic Settings Configuration

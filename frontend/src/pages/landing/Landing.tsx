@@ -97,8 +97,8 @@ function Hero() {
             sure it is. It also checks review patterns for anything unusual.
           </p>
           <div className="row">
-            <Link to="/app" className="btn btn-primary btn-lg">
-              Open the app
+            <Link to="/app/compare" className="btn btn-primary btn-lg">
+              Compare products
             </Link>
             <Link to="/extension" className="btn btn-secondary btn-lg">
               Get the browser extension
@@ -369,8 +369,8 @@ function FinalCta() {
       <div className="container cta__inner">
         <h2>Check a phone you are thinking of buying</h2>
         <div className="row">
-          <Link to="/app" className="btn btn-primary btn-lg">
-            Open the app
+          <Link to="/app/compare" className="btn btn-primary btn-lg">
+            Compare products
           </Link>
           <Link to="/signup" className="btn btn-secondary btn-lg">
             Create an account

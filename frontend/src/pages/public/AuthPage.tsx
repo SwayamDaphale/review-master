@@ -22,7 +22,7 @@ export default function AuthPage({ mode }: { mode: 'signin' | 'signup' }) {
   const [displayName, setDisplayName] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const from = (location.state as LocationState | null)?.from ?? '/app';
+  const from = (location.state as LocationState | null)?.from ?? '/app/compare';
   const configured = isGoogleConfigured();
 
   if (session) return <Navigate to={from} replace />;
@@ -159,11 +159,11 @@ export default function AuthPage({ mode }: { mode: 'signin' | 'signup' }) {
         <p className="small">
           {mode === 'signup' ? (
             <>
-              Already have an account? <Link to="/login">Sign in</Link>
+              Already have an account? <Link to="/login" state={location.state}>Sign in</Link>
             </>
           ) : (
             <>
-              New to Review Master? <Link to="/signup">Create an account</Link>
+              New to Review Master? <Link to="/signup" state={location.state}>Create an account</Link>
             </>
           )}
         </p>

@@ -21,7 +21,7 @@ from app.contracts.extraction.base import (
     UnsupportedContractError,
     UnsupportedVersionError,
 )
-from app.core.auth import AuthenticatedUser, get_current_user, require_permissions
+from app.core.auth import AuthenticatedUser, get_current_user, get_optional_user, require_permissions
 from app.core.permissions import Permission
 from app.core.rate_limit import ingest_limiter
 from app.db.dependencies import get_db
@@ -58,8 +58,8 @@ async def ingest_listing_endpoint(
     response: Response,
     db: Annotated[Session, Depends(get_db)],
     current_user: Annotated[
-        AuthenticatedUser, Depends(require_permissions(Permission.INGESTION_SUBMIT))
-    ],
+        AuthenticatedUser | None, Depends(get_optional_user)
+    ] = None,
     idempotency_key: Annotated[
         str | None,
         Header(
@@ -101,12 +101,13 @@ async def ingest_listing_endpoint(
 
     # 4. Service execution
     ingestion_service = IngestionService(db)
+    user_id_val = current_user.id if (current_user and current_user.is_authenticated) else None
     try:
         job, rec, contract_name, schema_version, is_duplicate = (
             ingestion_service.create_durable_ingestion(
                 raw_bytes=raw_bytes,
                 payload_dict=payload_dict,
-                user_id=current_user.id,
+                user_id=user_id_val,
                 idempotency_key_header=idempotency_key,
             )
         )
@@ -167,7 +168,7 @@ async def ingest_listing_endpoint(
 def get_ingestion_job_status(
     job_id: uuid.UUID,
     db: Annotated[Session, Depends(get_db)],
-    current_user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    current_user: Annotated[AuthenticatedUser | None, Depends(get_optional_user)] = None,
 ) -> IngestionJobStatusResponse:
     """Fetch sanitized status for an ingestion job with ownership enforcement."""
     job = db.get(IngestionJob, job_id)
@@ -177,18 +178,18 @@ def get_ingestion_job_status(
             detail=f"Ingestion job '{job_id}' not found.",
         )
 
-    # Ownership / Admin check
+    # Ownership / Admin check if user is authenticated and job belongs to a user
     payload = job.payload or {}
     job_user_id = payload.get("user_id")
-    is_admin = ("admin" in current_user.roles) or (
-        Permission.USERS_MANAGE in current_user.permissions
-    )
-
-    if not is_admin and str(job_user_id) != str(current_user.id):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to access this ingestion job.",
+    if job_user_id and current_user:
+        is_admin = ("admin" in current_user.roles) or (
+            Permission.USERS_MANAGE in current_user.permissions
         )
+        if not is_admin and str(job_user_id) != str(current_user.id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to access this ingestion job.",
+            )
 
     res_summary = payload.get("result")
     completed_at = (

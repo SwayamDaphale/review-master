@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { AdminLayout, AppLayout, PublicLayout } from './layouts/Layouts';
 import { RequireAdmin, RequireAuth } from './auth/guards';
+import { ChatProvider } from './state/chat';
 import Landing from './pages/landing/Landing';
 import AuthPage from './pages/public/AuthPage';
 import ExtensionPage from './pages/public/ExtensionPage';
@@ -9,6 +10,7 @@ import Explore from './pages/app/Explore';
 import SearchPage from './pages/app/SearchPage';
 import ProductPage from './pages/app/ProductPage';
 import ComparePage from './pages/app/ComparePage';
+import CapturePage from './pages/app/CapturePage';
 import RecommendationsPage from './pages/app/RecommendationsPage';
 import SavedPage from './pages/app/SavedPage';
 import ImportPage from './pages/app/ImportPage';
@@ -24,7 +26,8 @@ import AdminAudit from './pages/admin/AdminAudit';
 
 export default function App() {
   return (
-    <Routes>
+    <ChatProvider>
+      <Routes>
       <Route element={<PublicLayout />}>
         <Route index element={<Landing />} />
         <Route path="extension" element={<ExtensionPage />} />
@@ -38,6 +41,7 @@ export default function App() {
         <Route path="search" element={<SearchPage />} />
         <Route path="products/:productId" element={<ProductPage />} />
         <Route path="compare" element={<ComparePage />} />
+        <Route path="captures/:captureId" element={<CapturePage />} />
         <Route path="recommendations" element={<RecommendationsPage />} />
         <Route path="import" element={<ImportPage />} />
         <Route element={<RequireAuth />}>
@@ -63,6 +67,7 @@ export default function App() {
       <Route element={<PublicLayout />}>
         <Route path="*" element={<NotFound />} />
       </Route>
-    </Routes>
+      </Routes>
+    </ChatProvider>
   );
 }
